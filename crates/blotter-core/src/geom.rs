@@ -149,6 +149,54 @@ pub fn is_convex_quad(quad: [Vec2; 4]) -> bool {
     scale > 1e-12 && (turns.iter().all(|&t| t > eps) || turns.iter().all(|&t| t < -eps))
 }
 
+/// Where corner `corner` of `quad`, dragged towards `target`, should go:
+/// `target` itself if the quad stays convex, otherwise the last convex point
+/// on the way there, so a drag stops at the fold. A quad that is already
+/// folded (from an old file) moves freely.
+pub fn constrain_quad_corner(quad: [Vec2; 4], corner: usize, target: Vec2) -> Vec2 {
+    let with = |pos: Vec2| {
+        let mut q = quad;
+        q[corner] = pos;
+        is_convex_quad(q)
+    };
+    let Some(&from) = quad.get(corner) else {
+        return target;
+    };
+    if with(target) || !with(from) {
+        return target;
+    }
+    let (mut lo, mut hi) = (0.0_f32, 1.0_f32);
+    for _ in 0..24 {
+        let mid = (lo + hi) * 0.5;
+        if with(from.lerp(target, mid)) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    from.lerp(target, lo)
+}
+
+/// Clamps a point into the unit square; non-finite coordinates become 0.5.
+pub fn clamp_unit(p: Vec2) -> Vec2 {
+    let c = |v: f32| {
+        if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.5
+        }
+    };
+    Vec2::new(c(p.x), c(p.y))
+}
+
+/// The unit square's corners, in surface corner order.
+pub const UNIT_SQUARE: [Vec2; 4] = [
+    Vec2::new(0.0, 0.0),
+    Vec2::new(1.0, 0.0),
+    Vec2::new(1.0, 1.0),
+    Vec2::new(0.0, 1.0),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

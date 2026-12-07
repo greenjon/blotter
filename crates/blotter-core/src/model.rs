@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::geom::{Homography, Vec2, is_convex_quad};
+use crate::geom::{Homography, UNIT_SQUARE, Vec2, clamp_unit, constrain_quad_corner};
 use crate::mask::Mask;
 use crate::mesh::Mesh;
 
@@ -37,6 +37,12 @@ pub struct Surface {
     /// then cut holes.
     #[serde(default)]
     pub masks: Vec<Mask>,
+    /// The region of the source the surface shows: where its top-left,
+    /// top-right, bottom-right and bottom-left land in the source image,
+    /// with `(0, 0)` the source's top-left and `(1, 1)` its bottom-right.
+    /// Any convex quad, so a skewed source can be straightened too.
+    #[serde(default = "full_input")]
+    pub input: [Vec2; 4],
     pub opacity: f32,
     pub visible: bool,
 }
@@ -55,6 +61,7 @@ impl Surface {
             ],
             mesh: Mesh::default(),
             masks: Vec::new(),
+            input: UNIT_SQUARE,
             opacity: 1.0,
             visible: true,
         }
@@ -71,28 +78,24 @@ impl Surface {
     /// there, so a drag stops at the fold instead of breaking the surface.
     /// Corners that are already folded (an old file) move freely.
     pub fn constrain_corner(&self, corner: usize, target: Vec2) -> Vec2 {
-        let with = |pos: Vec2| {
-            let mut c = self.corners;
-            c[corner] = pos;
-            is_convex_quad(c)
-        };
-        let Some(&from) = self.corners.get(corner) else {
-            return target;
-        };
-        if with(target) || !with(from) {
-            return target;
-        }
-        let (mut lo, mut hi) = (0.0_f32, 1.0_f32);
-        for _ in 0..24 {
-            let mid = (lo + hi) * 0.5;
-            if with(from.lerp(target, mid)) {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        from.lerp(target, lo)
+        constrain_quad_corner(self.corners, corner, target)
     }
+
+    /// Like [`Self::constrain_corner`], for a corner of the input region,
+    /// which also stays inside the source.
+    pub fn constrain_input_corner(&self, corner: usize, target: Vec2) -> Vec2 {
+        constrain_quad_corner(self.input, corner, clamp_unit(target))
+    }
+
+    /// Maps the surface's texture space onto the source image (the input
+    /// region), or `None` if the region is degenerate or folded.
+    pub fn input_homography(&self) -> Option<Homography> {
+        Homography::unit_square_to_quad(self.input)
+    }
+}
+
+fn full_input() -> [Vec2; 4] {
+    UNIT_SQUARE
 }
 
 /// Everything that describes a mapping setup. Surfaces draw in list order:

@@ -128,6 +128,20 @@ blotter         the binary: windows, event loop, mode selection
 - Dragging a mask point on screen is inverted back to texture space through
   the corner homography and then the mesh (Newton's method).
 
+### Input region
+
+- Each surface has an input quad in source coordinates (default: the whole
+  frame). Its homography maps the surface's texture space to the source and
+  is applied per pixel in the fragment shader, so a perspective region
+  samples exactly.
+- Masks stay in texture space, before the input region. A mask cut around a
+  physical object stays put when the region changes.
+- In the editor's Input mode the preview shows the whole source instead of
+  the output, with every surface's region that uses it.
+- Corners of the output quad and of the input quad are both kept convex
+  (drags stop at the fold, and commands refuse a fold): a folded quad has no
+  sensible perspective map.
+
 ### Colour
 
 - Blotter writes colours to the window unchanged. GLES under X11 can hand

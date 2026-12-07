@@ -543,6 +543,10 @@ impl Running {
             project_name: &project_name,
             dirty: self.is_dirty(),
             notice: self.notice.as_deref(),
+            source_aspect: &|source| {
+                let (w, h) = self.renderer.source_size(source)?;
+                (w > 0 && h > 0).then(|| w as f32 / h as f32)
+            },
         };
         let mut result = (Vec::new(), egui::Rect::NOTHING);
         self.egui.run(&self.editor_window.window, |ui| {
@@ -571,7 +575,15 @@ impl Running {
             self.glow.clear_color(0.1, 0.1, 0.1, 1.0);
             self.glow.clear(glow::COLOR_BUFFER_BIT);
         }
-        self.renderer.draw(&self.glow, &self.project, viewport);
+        let source = self
+            .editor
+            .showing_source(&self.project)
+            .and_then(|id| self.project.surface(id))
+            .map(|s| s.source.clone());
+        match source {
+            Some(source) => self.renderer.draw_source(&self.glow, &source, viewport),
+            None => self.renderer.draw(&self.glow, &self.project, viewport),
+        }
         self.frames_drawn += 1;
 
         let ready = args.smoke_frames.is_some_and(|n| self.frames_drawn >= n)

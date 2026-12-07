@@ -22,6 +22,7 @@ void main() {
 
 pub const WARP_FRAG: &str = r#"
 in vec2 v_uv;
+uniform mat3 u_input;   // texture space -> source image: the surface's input region
 uniform sampler2D u_texture;
 uniform sampler2D u_mask; // R: union of "show only" masks, G: product of inverted "hide" masks
 uniform float u_opacity;
@@ -30,7 +31,9 @@ uniform float u_opaque; // 1.0: fourth byte is padding, not alpha
 out vec4 o_color;
 
 void main() {
-    vec4 c = texture(u_texture, v_uv);
+    // Per pixel, so a perspective input region stays exact.
+    vec3 s = u_input * vec3(v_uv, 1.0);
+    vec4 c = texture(u_texture, s.xy / s.z);
     c.rgb = mix(c.rgb, c.bgr, u_bgr);
     c.a = mix(c.a, 1.0, u_opaque);
     vec2 m = texture(u_mask, v_uv).rg;

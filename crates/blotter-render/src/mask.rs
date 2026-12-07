@@ -163,6 +163,11 @@ impl MaskRenderer {
     }
 
     /// The mask texture to multiply a surface by.
+    /// A 1×1 white mask: shows everything.
+    pub(crate) fn white(&self) -> glow::Texture {
+        self.white
+    }
+
     pub(crate) fn texture(&self, id: SurfaceId) -> glow::Texture {
         self.surfaces.get(&id).map_or(self.white, |m| m.texture)
     }

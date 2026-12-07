@@ -11,7 +11,7 @@ mod test_pattern;
 
 use std::collections::{BTreeSet, HashMap};
 
-use blotter_core::{Homography, Mesh, Project, Source, SurfaceId, Vec2};
+use blotter_core::{Homography, Mesh, Project, Source, SurfaceId, UNIT_SQUARE, Vec2};
 use glow::HasContext;
 
 /// Which GL variant the context is. Chooses the shader `#version` header.
@@ -63,6 +63,8 @@ struct SourceTexture {
 pub struct Renderer {
     program: glow::Program,
     meshes: HashMap<SurfaceId, GpuMesh>,
+    /// A plain unit square, for showing a whole source.
+    quad: GpuMesh,
     masks: mask::MaskRenderer,
     u_mask: Option<glow::UniformLocation>,
     test_pattern: glow::Texture,
@@ -70,6 +72,7 @@ pub struct Renderer {
     no_signal: glow::Texture,
     sources: HashMap<String, SourceTexture>,
     u_homography: Option<glow::UniformLocation>,
+    u_input: Option<glow::UniformLocation>,
     u_opacity: Option<glow::UniformLocation>,
     u_texture: Option<glow::UniformLocation>,
     u_bgr: Option<glow::UniformLocation>,
@@ -90,6 +93,8 @@ impl Renderer {
 
             Ok(Self {
                 u_homography: gl.get_uniform_location(program, "u_homography"),
+                u_input: gl.get_uniform_location(program, "u_input"),
+                quad: GpuMesh::new(gl, &Mesh::default())?,
                 u_opacity: gl.get_uniform_location(program, "u_opacity"),
                 u_texture: gl.get_uniform_location(program, "u_texture"),
                 u_bgr: gl.get_uniform_location(program, "u_bgr"),
@@ -175,6 +180,65 @@ impl Renderer {
         self.masks.sync(gl, project);
         // SAFETY: GL calls on a current context using objects owned by `self`.
         unsafe {
+            self.begin(gl, viewport);
+            for surface in project.surfaces.iter().filter(|s| s.visible) {
+                let Some(h) = Homography::unit_square_to_quad(surface.corners.map(to_ndc)) else {
+                    continue; // Degenerate or folded quad: nothing sensible to draw.
+                };
+                let Some(mesh) = self.meshes.get(&surface.id) else {
+                    continue;
+                };
+                // A folded input region (only from a hand-edited file) shows
+                // the whole source rather than garbage.
+                let input = surface.input_homography().unwrap_or(IDENTITY);
+                let quad = DrawQuad {
+                    vao: mesh.vao,
+                    index_count: mesh.index_count,
+                    homography: h,
+                    input,
+                    mask: self.masks.texture(surface.id),
+                    opacity: surface.opacity,
+                };
+                self.draw_quad(gl, &surface.source, &quad);
+            }
+            Self::end(gl);
+        }
+    }
+
+    /// Clears `viewport` to black and draws the whole image of `source` into
+    /// it, for choosing an input region.
+    pub fn draw_source(&mut self, gl: &glow::Context, source: &Source, viewport: Viewport) {
+        let Some(h) = Homography::unit_square_to_quad(UNIT_SQUARE.map(to_ndc)) else {
+            return;
+        };
+        // SAFETY: GL calls on a current context using objects owned by `self`.
+        unsafe {
+            self.begin(gl, viewport);
+            let quad = DrawQuad {
+                vao: self.quad.vao,
+                index_count: self.quad.index_count,
+                homography: h,
+                input: IDENTITY,
+                mask: self.masks.white(),
+                opacity: 1.0,
+            };
+            self.draw_quad(gl, source, &quad);
+            Self::end(gl);
+        }
+    }
+
+    /// Width and height of a source's current image, if it has one.
+    pub fn source_size(&self, source: &Source) -> Option<(u32, u32)> {
+        match source_key(source) {
+            None => Some((test_pattern::SIZE as u32, test_pattern::SIZE as u32)),
+            Some(key) => self.sources.get(&key).map(|s| (s.width, s.height)),
+        }
+    }
+
+    /// # Safety
+    /// A GL context must be current.
+    unsafe fn begin(&self, gl: &glow::Context, viewport: Viewport) {
+        unsafe {
             gl.viewport(viewport.x, viewport.y, viewport.width, viewport.height);
             gl.enable(glow::SCISSOR_TEST);
             gl.scissor(viewport.x, viewport.y, viewport.width, viewport.height);
@@ -196,33 +260,38 @@ impl Renderer {
             gl.active_texture(glow::TEXTURE0);
             gl.uniform_1_i32(self.u_texture.as_ref(), 0);
             gl.uniform_1_i32(self.u_mask.as_ref(), 1);
+        }
+    }
 
-            for surface in project.surfaces.iter().filter(|s| s.visible) {
-                let Some(h) = Homography::unit_square_to_quad(surface.corners.map(to_ndc)) else {
-                    continue; // Degenerate quad: nothing sensible to draw.
-                };
-                let Some(mesh) = self.meshes.get(&surface.id) else {
-                    continue;
-                };
-                let (texture, bgr, opaque) = match source_key(&surface.source) {
-                    None => (self.test_pattern, false, false),
-                    Some(key) => match self.sources.get(&key) {
-                        Some(s) => (s.texture, s.bgr, s.opaque),
-                        None => (self.no_signal, false, false),
-                    },
-                };
-                gl.active_texture(glow::TEXTURE1);
-                gl.bind_texture(glow::TEXTURE_2D, Some(self.masks.texture(surface.id)));
-                gl.active_texture(glow::TEXTURE0);
-                gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-                gl.uniform_1_f32(self.u_bgr.as_ref(), f32::from(u8::from(bgr)));
-                gl.uniform_1_f32(self.u_opaque.as_ref(), f32::from(u8::from(opaque)));
-                gl.uniform_matrix_3_f32_slice(self.u_homography.as_ref(), false, &h.0);
-                gl.uniform_1_f32(self.u_opacity.as_ref(), surface.opacity);
-                gl.bind_vertex_array(Some(mesh.vao));
-                gl.draw_elements(glow::TRIANGLES, mesh.index_count, glow::UNSIGNED_INT, 0);
-            }
+    /// # Safety
+    /// A GL context must be current, after [`Self::begin`].
+    unsafe fn draw_quad(&self, gl: &glow::Context, source: &Source, q: &DrawQuad) {
+        let (texture, bgr, opaque) = match source_key(source) {
+            None => (self.test_pattern, false, false),
+            Some(key) => match self.sources.get(&key) {
+                Some(s) => (s.texture, s.bgr, s.opaque),
+                None => (self.no_signal, false, false),
+            },
+        };
+        unsafe {
+            gl.active_texture(glow::TEXTURE1);
+            gl.bind_texture(glow::TEXTURE_2D, Some(q.mask));
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            gl.uniform_1_f32(self.u_bgr.as_ref(), f32::from(u8::from(bgr)));
+            gl.uniform_1_f32(self.u_opaque.as_ref(), f32::from(u8::from(opaque)));
+            gl.uniform_matrix_3_f32_slice(self.u_homography.as_ref(), false, &q.homography.0);
+            gl.uniform_matrix_3_f32_slice(self.u_input.as_ref(), false, &q.input.0);
+            gl.uniform_1_f32(self.u_opacity.as_ref(), q.opacity);
+            gl.bind_vertex_array(Some(q.vao));
+            gl.draw_elements(glow::TRIANGLES, q.index_count, glow::UNSIGNED_INT, 0);
+        }
+    }
 
+    /// # Safety
+    /// A GL context must be current.
+    unsafe fn end(gl: &glow::Context) {
+        unsafe {
             gl.bind_vertex_array(None);
             gl.use_program(None);
             gl.disable(glow::SCISSOR_TEST);
@@ -237,6 +306,7 @@ impl Renderer {
             for m in self.meshes.values() {
                 m.delete(gl);
             }
+            self.quad.delete(gl);
             self.masks.destroy(gl);
             gl.delete_texture(self.test_pattern);
             gl.delete_texture(self.no_signal);
@@ -245,6 +315,18 @@ impl Renderer {
             }
         }
     }
+}
+
+const IDENTITY: Homography = Homography([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+
+/// Everything [`Renderer::draw_quad`] needs besides the source.
+struct DrawQuad {
+    vao: glow::VertexArray,
+    index_count: i32,
+    homography: Homography,
+    input: Homography,
+    mask: glow::Texture,
+    opacity: f32,
 }
 
 /// A surface's tessellated mesh on the GPU.

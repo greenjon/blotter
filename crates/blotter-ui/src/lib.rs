@@ -3,7 +3,7 @@
 
 use blotter_core::{
     Command, Homography, Interpolation, MAX_FEATHER, MAX_POINTS, Mask, MaskMode, Mesh, Project,
-    Source, Surface, SurfaceId, Vec2,
+    Source, Surface, SurfaceId, UNIT_SQUARE, Vec2,
 };
 use egui::{Color32, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Sense, Stroke};
 
@@ -53,6 +53,8 @@ pub struct EditorInfo<'a> {
     pub dirty: bool,
     /// A message for the user, such as a failed save.
     pub notice: Option<&'a str>,
+    /// Width / height of a source's image, if it has one yet.
+    pub source_aspect: &'a dyn Fn(&Source) -> Option<f32>,
 }
 
 /// An action waiting for "discard unsaved changes?" confirmation.
@@ -78,14 +80,25 @@ enum EditMode {
     #[default]
     Mesh,
     Masks,
+    /// Choose the region of the source the surface shows. The preview then
+    /// shows the whole source instead of the output.
+    Input,
 }
 
 const HANDLE_RADIUS: f32 = 7.0;
 const POINT_RADIUS: f32 = 5.0;
 
 impl Editor {
+    /// The surface whose whole source the host should draw in the preview
+    /// instead of the output, while its input region is being edited.
+    pub fn showing_source(&self, project: &Project) -> Option<SurfaceId> {
+        let id = self.selected?;
+        (self.edit_mode == EditMode::Input && project.surface(id).is_some()).then_some(id)
+    }
+
     /// Builds the editor UI. Returns the actions to apply and the rectangle
-    /// (in egui points) where the host should draw the output preview.
+    /// (in egui points) where the host should draw the output preview, or
+    /// the source (see [`Self::showing_source`]).
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -120,14 +133,25 @@ impl Editor {
 
         let preview = egui::CentralPanel::no_frame()
             .show(ui, |ui| {
-                let rect = fit_aspect(ui.max_rect().shrink(8.0), info.output_aspect);
+                let source = self
+                    .showing_source(project)
+                    .and_then(|id| project.surface(id))
+                    .map(|s| s.source.clone());
+                let aspect = match &source {
+                    Some(source) => (info.source_aspect)(source).unwrap_or(16.0 / 9.0),
+                    None => info.output_aspect,
+                };
+                let rect = fit_aspect(ui.max_rect().shrink(8.0), aspect);
                 ui.painter().rect_stroke(
                     rect,
                     0.0,
                     Stroke::new(1.0, Color32::from_gray(70)),
                     egui::StrokeKind::Outside,
                 );
-                self.handles(ui, rect, project, &mut actions);
+                match source {
+                    Some(source) => self.input_handles(ui, rect, project, &source, &mut actions),
+                    None => self.handles(ui, rect, project, &mut actions),
+                }
                 rect
             })
             .inner;
@@ -219,10 +243,12 @@ impl Editor {
                 ui.label("Edit");
                 ui.selectable_value(&mut self.edit_mode, EditMode::Mesh, "Mesh");
                 ui.selectable_value(&mut self.edit_mode, EditMode::Masks, "Masks");
+                ui.selectable_value(&mut self.edit_mode, EditMode::Input, "Input");
             });
             match self.edit_mode {
                 EditMode::Mesh => mesh_controls(ui, id, &s.mesh, actions),
                 EditMode::Masks => self.mask_controls(ui, s, actions),
+                EditMode::Input => input_controls(ui, s, actions),
             }
             if ui.button("Remove surface").clicked() {
                 actions.push(EditorAction::Apply(Command::RemoveSurface { id }));
@@ -421,6 +447,108 @@ impl Editor {
 }
 
 impl Editor {
+    /// The whole source, with the input regions of the surfaces that show it.
+    fn input_handles(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: Rect,
+        project: &Project,
+        source: &Source,
+        actions: &mut Vec<EditorAction>,
+    ) {
+        let to_screen = |p: Vec2| rect.min + egui::vec2(p.x * rect.width(), p.y * rect.height());
+        let from_screen = |p: Pos2| {
+            let n = (p - rect.min) / rect.size();
+            Vec2::new(n.x, n.y)
+        };
+        let painter = ui.painter_at(rect);
+        let Some(selected) = self.selected.and_then(|id| project.surface(id)) else {
+            return;
+        };
+
+        // Clicks and drags on the source itself: drag inside the selected
+        // region to move it; click another surface's region to select it.
+        let background = ui.interact(
+            rect,
+            ui.make_persistent_id("input-background"),
+            Sense::click_and_drag(),
+        );
+        let others = project
+            .surfaces
+            .iter()
+            .filter(|s| s.id != selected.id && s.source == *source);
+        for s in others.clone() {
+            let quad = s.input.map(to_screen);
+            let colour = Color32::from_rgb(140, 200, 255);
+            haloed_outline(&painter, &quad, 1.5, colour);
+            painter.text(
+                quad[0] + egui::vec2(4.0, 2.0),
+                egui::Align2::LEFT_TOP,
+                &s.name,
+                egui::FontId::proportional(12.0),
+                colour,
+            );
+        }
+        if background.clicked()
+            && let Some(pos) = background.interact_pointer_pos()
+            && !inside_quad(selected.input.map(to_screen), pos)
+            && let Some(s) = others
+                .clone()
+                .find(|s| inside_quad(s.input.map(to_screen), pos))
+        {
+            self.selected = Some(s.id);
+        }
+        if background.dragged()
+            && let Some(start) = ui.input(|i| i.pointer.press_origin())
+            && inside_quad(selected.input.map(to_screen), start)
+        {
+            let d = background.drag_delta() / rect.size();
+            let input = shift_inside_unit(selected.input, Vec2::new(d.x, d.y));
+            if input != selected.input {
+                let cmd = Command::SetInput {
+                    id: selected.id,
+                    input,
+                };
+                actions.push(gesture(&background, cmd));
+            }
+        }
+
+        let colour = Color32::from_rgb(255, 200, 0);
+        let quad = selected.input.map(to_screen);
+        haloed_outline(&painter, &quad, 2.0, colour);
+        painter.text(
+            quad[0] + egui::vec2(4.0, 2.0),
+            egui::Align2::LEFT_TOP,
+            &selected.name,
+            egui::FontId::proportional(12.0),
+            colour,
+        );
+        for (corner, centre) in quad.into_iter().enumerate() {
+            let hit = Rect::from_center_size(centre, egui::Vec2::splat(HANDLE_RADIUS * 3.0));
+            let r = ui.interact(
+                hit,
+                ui.make_persistent_id(("input-corner", selected.id, corner)),
+                Sense::drag(),
+            );
+            if r.dragged()
+                && let Some(pos) = r.interact_pointer_pos()
+            {
+                let cmd = Command::SetInputCorner {
+                    id: selected.id,
+                    corner,
+                    pos: selected.constrain_input_corner(corner, from_screen(pos)),
+                };
+                actions.push(gesture(&r, cmd));
+            }
+            let fill = if r.hovered() || r.dragged() {
+                colour
+            } else {
+                Color32::TRANSPARENT
+            };
+            painter.circle(centre, HANDLE_RADIUS, fill, Stroke::new(2.0, colour));
+        }
+    }
+
     fn mask_controls(&mut self, ui: &mut egui::Ui, s: &Surface, actions: &mut Vec<EditorAction>) {
         let id = s.id;
         for (index, mask) in s.masks.iter().enumerate() {
@@ -619,6 +747,56 @@ impl Editor {
             }
         }
     }
+}
+
+fn input_controls(ui: &mut egui::Ui, s: &Surface, actions: &mut Vec<EditorAction>) {
+    if ui
+        .add_enabled(s.input != UNIT_SQUARE, egui::Button::new("Full frame"))
+        .on_hover_text("Show the whole source")
+        .clicked()
+    {
+        actions.push(EditorAction::Apply(Command::SetInput {
+            id: s.id,
+            input: UNIT_SQUARE,
+        }));
+    }
+    ui.weak(
+        "The preview shows the whole source. Drag the corners to choose the part this \
+         surface shows; drag inside to move it. Click another surface's region to select it.",
+    );
+}
+
+/// A closed outline with a dark halo, readable over any image.
+fn haloed_outline(painter: &egui::Painter, pts: &[Pos2], width: f32, colour: Color32) {
+    let halo = Color32::from_black_alpha(160);
+    painter.add(egui::Shape::closed_line(
+        pts.to_vec(),
+        Stroke::new(width + 2.0, halo),
+    ));
+    painter.add(egui::Shape::closed_line(
+        pts.to_vec(),
+        Stroke::new(width, colour),
+    ));
+}
+
+/// Moves `quad` by `delta`, as far as it can go while staying inside the
+/// unit square.
+fn shift_inside_unit(quad: [Vec2; 4], delta: Vec2) -> [Vec2; 4] {
+    let clamp = |d: f32, lo: f32, hi: f32| d.clamp(-lo, 1.0 - hi).clamp(-1.0, 1.0);
+    let min = |f: fn(&Vec2) -> f32| quad.iter().map(f).fold(f32::INFINITY, f32::min);
+    let max = |f: fn(&Vec2) -> f32| quad.iter().map(f).fold(f32::NEG_INFINITY, f32::max);
+    let dx = clamp(delta.x, min(|v| v.x), max(|v| v.x));
+    let dy = clamp(delta.y, min(|v| v.y), max(|v| v.y));
+    quad.map(|v| Vec2::new(v.x + dx, v.y + dy))
+}
+
+/// Whether `p` is inside the convex quad (corners in either winding).
+fn inside_quad(quad: [Pos2; 4], p: Pos2) -> bool {
+    let sides: [f32; 4] = std::array::from_fn(|i| {
+        let (e, q) = (quad[(i + 1) % 4] - quad[i], p - quad[i]);
+        e.x * q.y - e.y * q.x
+    });
+    sides.iter().all(|&s| s >= 0.0) || sides.iter().all(|&s| s <= 0.0)
 }
 
 const MASK_EDGE_SAMPLES: usize = 8;
@@ -895,6 +1073,17 @@ fn shortcuts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_region_helpers() {
+        let sq = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)].map(|(x, y)| Pos2::new(x, y));
+        assert!(inside_quad(sq, Pos2::new(5.0, 5.0)));
+        assert!(!inside_quad(sq, Pos2::new(11.0, 5.0)));
+        let half = UNIT_SQUARE.map(|v| v * 0.5);
+        let moved = shift_inside_unit(half, Vec2::new(0.8, -0.2));
+        assert_eq!(moved[2], Vec2::new(1.0, 0.5));
+        assert_eq!(moved[0], Vec2::new(0.5, 0.0));
+    }
 
     #[test]
     fn segment_distance() {

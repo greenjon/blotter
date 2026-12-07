@@ -2,7 +2,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::geom::{Vec2, is_convex_quad};
+use crate::geom::{Vec2, clamp_unit, is_convex_quad};
 use crate::mask::Mask;
 use crate::mesh::Mesh;
 use crate::model::{Project, Source, Surface, SurfaceId};
@@ -71,6 +71,17 @@ pub enum Command {
     SetVisible {
         id: SurfaceId,
         visible: bool,
+    },
+    /// Move one corner of the input region (source coordinates, 0..1).
+    SetInputCorner {
+        id: SurfaceId,
+        corner: usize,
+        pos: Vec2,
+    },
+    /// Replace the whole input region (move it, or reset to the full frame).
+    SetInput {
+        id: SurfaceId,
+        input: [Vec2; 4],
     },
     SetSource {
         id: SurfaceId,
@@ -229,6 +240,25 @@ impl Command {
                 let old = std::mem::replace(&mut s.opacity, opacity.clamp(0.0, 1.0));
                 SetOpacity { id, opacity: old }
             }
+            SetInputCorner { id, corner, pos } => {
+                if corner >= 4 {
+                    return Err(CommandError::NoSuchCorner(corner));
+                }
+                let s = project.surface_mut(id).ok_or(missing(id))?;
+                let mut input = s.input;
+                input[corner] = clamp_unit(pos);
+                let old = set_input(s, input)?;
+                SetInputCorner {
+                    id,
+                    corner,
+                    pos: old[corner],
+                }
+            }
+            SetInput { id, input } => {
+                let s = project.surface_mut(id).ok_or(missing(id))?;
+                let old = set_input(s, input.map(clamp_unit))?;
+                SetInput { id, input: old }
+            }
             SetVisible { id, visible } => {
                 let s = project.surface_mut(id).ok_or(missing(id))?;
                 let old = std::mem::replace(&mut s.visible, visible);
@@ -253,6 +283,8 @@ impl Command {
         match *self {
             Command::SetCorner { id, corner, .. } => Some((0, id, corner)),
             Command::SetOpacity { id, .. } => Some((1, id, 0)),
+            Command::SetInputCorner { id, corner, .. } => Some((6, id, corner)),
+            Command::SetInput { id, .. } => Some((7, id, 0)),
             Command::SetMeshPoint { id, index, .. } => Some((2, id, index)),
             Command::SetMesh { id, .. } => Some((3, id, 0)),
             Command::SetMask { id, index, .. } => Some((4, id, index)),
@@ -262,6 +294,15 @@ impl Command {
             _ => None,
         }
     }
+}
+
+/// Replaces a surface's input region, refusing to fold one that is not
+/// folded already. Returns the old region.
+fn set_input(s: &mut Surface, input: [Vec2; 4]) -> Result<[Vec2; 4], CommandError> {
+    if !is_convex_quad(input) && is_convex_quad(s.input) {
+        return Err(CommandError::WouldFold);
+    }
+    Ok(std::mem::replace(&mut s.input, input))
 }
 
 /// Undo/redo stacks.
@@ -599,5 +640,33 @@ mod tests {
         )
         .unwrap();
         assert!(p.surfaces[0].homography().is_some());
+    }
+
+    #[test]
+    fn input_region_commands() {
+        let mut p = Project::with_default_surface();
+        let id = p.surfaces[0].id;
+        let mut h = History::default();
+        let full = p.surfaces[0].input;
+        // Drags merge into one step; positions are clamped to the source.
+        for x in [0.1, 0.2, -0.5] {
+            let pos = Vec2::new(x, 0.0);
+            h.apply_merging(&mut p, Command::SetInputCorner { id, corner: 0, pos })
+                .unwrap();
+        }
+        assert_eq!(p.surfaces[0].input[0], Vec2::new(0.0, 0.0));
+        let half = full.map(|v| v * 0.5);
+        h.apply(&mut p, Command::SetInput { id, input: half })
+            .unwrap();
+        let fold = Command::SetInputCorner {
+            id,
+            corner: 2,
+            pos: Vec2::new(0.0, 0.0),
+        };
+        assert_eq!(h.apply(&mut p, fold), Err(CommandError::WouldFold));
+        assert!(h.undo(&mut p));
+        assert!(h.undo(&mut p));
+        assert_eq!(p.surfaces[0].input, full);
+        assert!(!h.can_undo());
     }
 }

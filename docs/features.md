@@ -32,8 +32,9 @@ and camera-based auto-calibration.
    polygon masks with soft edges. A mask either hides what is inside it or
    shows only what is inside it, which gives a surface any outline. New
    surfaces can start as a quad, triangle or circle.
-4. **Input region.** Each surface shows a chosen region of its source, so one
+4. ✅ **Input region.** Each surface shows a chosen region of its source, so one
    video can span many surfaces (for example, the windows of a building).
+   The region is any convex quad, so it can also straighten a skewed source.
 5. **Layers.** Order, opacity, blend modes (normal, add, multiply, screen),
    hide, solo and lock.
 6. **Built-in sources.** Solid colour, image, looping video file, and the

@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::geom::Vec2;
+use crate::geom::{Vec2, clamp_unit};
 
 /// Largest soft-edge width, as a fraction of the surface.
 pub const MAX_FEATHER: f32 = 0.25;
@@ -143,17 +143,6 @@ impl Mask {
         self.points.remove(index);
         true
     }
-}
-
-fn clamp_unit(p: Vec2) -> Vec2 {
-    let c = |v: f32| {
-        if v.is_finite() {
-            v.clamp(0.0, 1.0)
-        } else {
-            0.5
-        }
-    };
-    Vec2::new(c(p.x), c(p.y))
 }
 
 #[cfg(test)]
