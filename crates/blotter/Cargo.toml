@@ -27,6 +27,7 @@ dirs = "7.0.0"
 serde = { version = "1.0.229", features = ["derive"] }
 rosc = "0.11.4"
 midir = { version = "0.11.2", optional = true }
+if-addrs = "0.15.0"
 
 [features]
 default = ["video", "midi"]

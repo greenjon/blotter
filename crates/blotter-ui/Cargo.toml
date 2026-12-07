@@ -10,3 +10,4 @@ publish = false
 [dependencies]
 blotter-core.workspace = true
 egui = { version = "0.38.0", features = ["default_fonts"] }
+qrcode = { version = "0.15.0", default-features = false }

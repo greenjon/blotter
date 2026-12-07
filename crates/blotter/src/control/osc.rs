@@ -9,6 +9,7 @@
 //! | `/blotter/master` | 0..1 | master level |
 //! | `/blotter/blackout` | 1 / 0, none to toggle | blackout |
 //! | `/blotter/fade` | seconds | fade time for scene changes |
+//! | `/blotter/cycle` | 1 / 0, none to toggle | automatic scene changes |
 //! | `/blotter/surface/<number or name>/opacity` | 0..1 | |
 //! | `/blotter/surface/<number or name>/visible` | 1 / 0 | |
 //! | `/blotter/video/restart` | | restart every video together |
@@ -35,6 +36,8 @@ pub enum OscCommand {
     /// `None` toggles.
     Blackout(Option<bool>),
     Fade(f32),
+    /// Automatic scene changes on or off; `None` toggles.
+    Cycle(Option<bool>),
     Opacity(Ref, f32),
     Visible(Ref, bool),
     RestartVideos,
@@ -141,6 +144,7 @@ pub fn parse(msg: &OscMessage) -> Option<OscCommand> {
         ["blotter", "master"] => OscCommand::Master(value?.clamp(0.0, 1.0)),
         ["blotter", "blackout"] => OscCommand::Blackout(value.map(|v| v >= 0.5)),
         ["blotter", "fade"] => OscCommand::Fade(value?.max(0.0)),
+        ["blotter", "cycle"] => OscCommand::Cycle(value.map(|v| v >= 0.5)),
         ["blotter", "surface", surface, "opacity"] => {
             OscCommand::Opacity(reference(surface), value?.clamp(0.0, 1.0))
         }

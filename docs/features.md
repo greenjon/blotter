@@ -57,8 +57,10 @@ and camera-based auto-calibration.
    through them automatically on a timer for unattended variety.
 3. ✅ **Live control.** Keyboard shortcuts, MIDI and OSC to trigger scenes and
    adjust levels.
-4. **Remote control.** The same binary in controller mode on an Android
-   phone or tablet, over the network.
+4. ✅ **Remote control.** From a phone or tablet over the network. Built as
+   a web page Blotter serves (scan a QR code), so it works on Android and
+   iPhone with nothing to install; see decisions.md for why not a native
+   app.
 5. ✅ **Groups.** Move, scale or rotate several surfaces together, for when a
    projector gets bumped.
 6. ✅ **Playback controls.** Speed, in/out points, loop modes and synced starts

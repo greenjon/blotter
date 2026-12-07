@@ -2,9 +2,9 @@
 //! it never changes the project or touches GL state itself.
 
 use blotter_core::{
-    BlendMode, ColorAdjust, Command, ControlAction, DEFAULT_OSC_PORT, Homography, Interpolation,
-    MAX_FEATHER, MAX_POINTS, Mask, MaskMode, Mesh, Playback, Project, SceneId, SceneSettings,
-    Source, Surface, SurfaceId, UNIT_SQUARE, Vec2, WhenLost,
+    BlendMode, ColorAdjust, Command, ControlAction, DEFAULT_OSC_PORT, DEFAULT_REMOTE_PORT,
+    Homography, Interpolation, MAX_FEATHER, MAX_POINTS, Mask, MaskMode, Mesh, Playback, Project,
+    SceneId, SceneSettings, Source, Surface, SurfaceId, UNIT_SQUARE, Vec2, WhenLost,
 };
 use egui::{Color32, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Sense, Stroke};
 
@@ -139,6 +139,10 @@ pub struct EditorInfo<'a> {
     pub learning: Option<&'a ControlAction>,
     /// Blotter starts at login; `None` where that isn't supported.
     pub autostart: Option<bool>,
+    /// Why the phone remote isn't serving, if it should be.
+    pub remote_status: Option<&'a str>,
+    /// Links that open the phone remote, one per network address.
+    pub remote_urls: &'a [String],
 }
 
 /// An action waiting for "discard unsaved changes?" confirmation.
@@ -154,6 +158,11 @@ const EXIT_SHOW_TEXT: &str =
 
 #[derive(Default)]
 pub struct Editor {
+    /// The phone remote link last drawn as a QR code, and its modules
+    /// (`true` = dark), side length in modules.
+    qr: Option<(String, Vec<bool>, usize)>,
+    /// Which of the remote's links (one per network address) is shown.
+    remote_url_choice: usize,
     selected: Option<SurfaceId>,
     monitor_choice: usize,
     confirm: Option<Pending>,
@@ -697,6 +706,8 @@ impl Editor {
                     ui.weak(status);
                 }
                 ui.add_space(4.0);
+                self.phone_remote(ui, control, info, actions);
+                ui.add_space(4.0);
                 if info.midi_ports.is_empty() {
                     ui.weak("No MIDI inputs found");
                 } else {
@@ -1135,6 +1146,100 @@ impl Editor {
                     actions.push(EditorAction::OpenOutput(self.monitor_choice));
                 }
             }
+        }
+    }
+
+    /// Turning the phone remote on and off, and its link as text and QR
+    /// code.
+    fn phone_remote(
+        &mut self,
+        ui: &mut egui::Ui,
+        control: &blotter_core::ControlSettings,
+        info: &EditorInfo,
+        actions: &mut Vec<EditorAction>,
+    ) {
+        let mut c = control.clone();
+        ui.horizontal(|ui| {
+            let mut on = c.remote_port.is_some();
+            if ui
+                .checkbox(&mut on, "Phone remote on port")
+                .on_hover_text(
+                    "Control scenes, blackout and levels from any phone or tablet on \
+                     the same network, in its web browser",
+                )
+                .changed()
+            {
+                c.remote_port = on.then_some(DEFAULT_REMOTE_PORT);
+                if on && c.remote_key.is_empty() {
+                    c.remote_key = blotter_core::ControlSettings::new_remote_key();
+                }
+                actions.push(EditorAction::Apply(Command::SetControl {
+                    control: c.clone(),
+                }));
+            }
+            if let Some(mut port) = c.remote_port
+                && ui
+                    .add(egui::DragValue::new(&mut port).range(1024..=65535))
+                    .changed()
+            {
+                c.remote_port = Some(port);
+                actions.push(EditorAction::Continue(Command::SetControl {
+                    control: c.clone(),
+                }));
+            }
+        });
+        if c.remote_port.is_none() {
+            return;
+        }
+        if let Some(status) = info.remote_status {
+            ui.colored_label(ui.visuals().warn_fg_color, status);
+        }
+        let urls = info.remote_urls;
+        if urls.is_empty() {
+            return;
+        }
+        self.remote_url_choice = self.remote_url_choice.min(urls.len() - 1);
+        let url = &urls[self.remote_url_choice];
+        ui.weak("Scan with the phone's camera, or open:");
+        ui.horizontal(|ui| {
+            if urls.len() > 1 {
+                egui::ComboBox::from_id_salt("remote-url")
+                    .selected_text(url.as_str())
+                    .width(170.0)
+                    .show_ui(ui, |ui| {
+                        for (i, u) in urls.iter().enumerate() {
+                            ui.selectable_value(&mut self.remote_url_choice, i, u);
+                        }
+                    })
+                    .response
+                    .on_hover_text("One link per network this computer is on");
+            } else {
+                ui.label(egui::RichText::new(url).small());
+            }
+            if ui.small_button("Copy").clicked() {
+                ui.ctx().copy_text(url.clone());
+            }
+        });
+        if self.qr.as_ref().is_none_or(|(u, ..)| u != url) {
+            self.qr = qrcode::QrCode::new(url.as_bytes()).ok().map(|code| {
+                let modules = code
+                    .to_colors()
+                    .into_iter()
+                    .map(|c| c == qrcode::Color::Dark)
+                    .collect();
+                (url.clone(), modules, code.width())
+            });
+        }
+        if let Some((_, modules, width)) = &self.qr {
+            draw_qr(ui, modules, *width);
+        }
+        if ui
+            .small_button("New access code")
+            .on_hover_text("Phones with the old link stop working")
+            .clicked()
+        {
+            c.remote_key = blotter_core::ControlSettings::new_remote_key();
+            actions.push(EditorAction::Apply(Command::SetControl { control: c }));
         }
     }
 
@@ -2187,6 +2292,24 @@ fn format_duration(secs: f32) -> String {
 
 /// The colour a surface gets when switched to a solid colour.
 const DEFAULT_SOLID: [u8; 3] = [255, 255, 255];
+
+/// A QR code, black on white with the quiet zone scanners need.
+fn draw_qr(ui: &mut egui::Ui, modules: &[bool], width: usize) {
+    const QUIET: usize = 4;
+    let side = (width + 2 * QUIET) as f32;
+    let size = 180.0_f32.min(ui.available_width());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0.0, Color32::WHITE);
+    let cell = size / side;
+    for (i, _) in modules.iter().enumerate().filter(|(_, dark)| **dark) {
+        let (x, y) = ((i % width + QUIET) as f32, (i / width + QUIET) as f32);
+        let min = rect.min + egui::vec2(x * cell, y * cell);
+        // A hair of overlap avoids seams between modules.
+        let r = egui::Rect::from_min_size(min, egui::vec2(cell + 0.5, cell + 0.5));
+        painter.rect_filled(r, 0.0, Color32::BLACK);
+    }
+}
 
 /// A small coloured dot: green live, amber starting, red lost. Built-in
 /// sources get an empty space of the same width, so names line up.

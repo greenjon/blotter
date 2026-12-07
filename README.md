@@ -94,6 +94,19 @@ names match case-insensitively.
 | `/blotter/surface/<number or name>/opacity` | 0..1 | |
 | `/blotter/surface/<number or name>/visible` | 1 or 0 | |
 | `/blotter/video/restart` | | restart every video together |
+| `/blotter/cycle` | 1 or 0; none toggles | automatic scene changes |
+
+### Phone remote
+
+Tick "Phone remote on port" under Remote control and scan the QR code with
+a phone or tablet on the same network (Android or iPhone, any browser;
+nothing to install). The remote has the scenes, next/previous, blackout,
+the cycle, the master level, restart videos, and each surface's opacity and
+visibility, with its source status. The link contains an access code, so
+others on a shared Wi-Fi can't take over the show; "New access code" locks
+out phones that have the old link. It is plain HTTP, meant for the show's
+own network. If the phone can't connect, check that the computer's
+firewall allows the port (8765 by default).
 
 ## Sources that drop out
 

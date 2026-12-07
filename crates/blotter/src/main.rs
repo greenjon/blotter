@@ -32,6 +32,7 @@ use winit::window::{Fullscreen, Window, WindowId};
 
 use crate::args::Args;
 use crate::control::osc::{OscCommand, OscServer, Ref};
+use crate::control::remote::RemoteServer;
 use crate::control::{ControlEvent, MidiMapper, midi::Midi};
 use crate::gl_window::{Gl, GlWindow};
 use crate::live::Live;
@@ -263,6 +264,17 @@ struct Running {
     osc_status: Option<String>,
     /// A port OSC could not listen on, so it isn't retried every frame.
     osc_failed: Option<u16>,
+    remote: Option<RemoteServer>,
+    /// Whether the phone remote is serving, or why not.
+    remote_status: Option<String>,
+    /// A port the remote could not listen on, so it isn't retried every frame.
+    remote_failed: Option<u16>,
+    /// What the phone remote shows, as JSON.
+    remote_state: Arc<std::sync::Mutex<String>>,
+    /// Links to the remote, one per network address, and when they were
+    /// last looked up (addresses change when Wi-Fi does).
+    remote_urls: Vec<String>,
+    remote_urls_at: Option<Instant>,
 }
 
 impl App {
@@ -410,6 +422,12 @@ impl App {
             osc: None,
             osc_status: None,
             osc_failed: None,
+            remote: None,
+            remote_status: None,
+            remote_failed: None,
+            remote_state: Arc::default(),
+            remote_urls: Vec::new(),
+            remote_urls_at: None,
         })
     }
 
@@ -746,6 +764,150 @@ impl Running {
         }
     }
 
+    /// Starts, stops or moves the phone remote to match the project.
+    fn sync_remote(&mut self) {
+        let control = &self.project.control;
+        let wanted = control
+            .remote_port
+            .filter(|_| !control.remote_key.is_empty())
+            .map(|port| (port, control.remote_key.clone()));
+        let running = self.remote.as_ref().map(|r| (r.port, r.key.clone()));
+        if running == wanted {
+            if self.remote.is_some()
+                && self
+                    .remote_urls_at
+                    .is_none_or(|t| t.elapsed() > Duration::from_secs(5))
+            {
+                self.refresh_remote_urls();
+            }
+            return;
+        }
+        self.remote = None;
+        self.remote_urls.clear();
+        let Some((port, key)) = wanted else {
+            self.remote_status = None;
+            self.remote_failed = None;
+            return;
+        };
+        if self.remote_failed == Some(port) {
+            return;
+        }
+        let proxy = self.proxy.clone();
+        let started = RemoteServer::start(port, key, self.remote_state.clone(), move |cmd| {
+            let _ = proxy.send_event(UserEvent::Control(ControlEvent::Osc(cmd)));
+        });
+        match started {
+            Ok(server) => {
+                self.remote = Some(server);
+                self.remote_status = None;
+                self.remote_failed = None;
+                self.refresh_remote_urls();
+            }
+            Err(e) => {
+                log::error!("{e}");
+                self.remote_status = Some(e);
+                self.remote_failed = Some(port);
+            }
+        }
+    }
+
+    fn refresh_remote_urls(&mut self) {
+        self.remote_urls_at = Some(Instant::now());
+        let Some(remote) = &self.remote else { return };
+        let mut addresses: Vec<std::net::Ipv4Addr> = if_addrs::get_if_addrs()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|i| !i.is_loopback())
+            .filter_map(|i| match i.ip() {
+                std::net::IpAddr::V4(ip) if !ip.is_link_local() => Some(ip),
+                _ => None,
+            })
+            .collect();
+        // Home and venue networks first; VPNs and the like after.
+        addresses.sort_by_key(|ip| (!ip.is_private(), *ip));
+        addresses.dedup();
+        let urls: Vec<String> = addresses
+            .into_iter()
+            .map(|ip| format!("http://{ip}:{}/?k={}", remote.port, remote.key))
+            .collect();
+        if urls.is_empty() {
+            self.remote_status = Some("No network connection".into());
+        } else if self.remote_status.as_deref() == Some("No network connection") {
+            self.remote_status = None;
+        }
+        self.remote_urls = urls;
+    }
+
+    /// Updates what the phone remote shows.
+    fn publish_remote_state(&mut self) {
+        if self.remote.is_none() {
+            return;
+        }
+        let present: BTreeSet<String> = self
+            .inputs
+            .pipewire_sources()
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        let is_present = |node: &str| present.contains(node);
+        let surfaces: Vec<serde_json::Value> = self
+            .project
+            .surfaces
+            .iter()
+            .rev()
+            .map(|s| {
+                let (status, why) = if !s.source.can_be_lost() {
+                    ("builtin", None)
+                } else {
+                    match source_status(&self.inputs, &self.renderer, &s.source, &is_present) {
+                        SourceStatus::Live => ("live", None),
+                        SourceStatus::Starting => ("starting", None),
+                        SourceStatus::Lost(why) => ("lost", Some(why)),
+                    }
+                };
+                serde_json::json!({
+                    "name": s.name,
+                    "opacity": s.opacity,
+                    "visible": s.visible,
+                    "status": status,
+                    "why": why,
+                })
+            })
+            .collect();
+        let scenes: Vec<serde_json::Value> = self
+            .project
+            .scenes
+            .iter()
+            .map(|s| serde_json::json!({ "name": s.name, "active": Some(s.id) == self.live.active_scene }))
+            .collect();
+        let next_in = self
+            .live
+            .cycle_due(&self.project)
+            .map(|t| t.saturating_duration_since(Instant::now()).as_secs_f32());
+        let videos = self
+            .project
+            .surfaces
+            .iter()
+            .any(|s| matches!(s.source, Source::Video { .. }));
+        let state = serde_json::json!({
+            "project": self.project_name(),
+            "show_mode": self.show_mode,
+            "scenes": scenes,
+            "cycle": self.project.scene_settings.cycle,
+            "next_in": next_in,
+            "master": self.live.master,
+            "blackout": self.live.blackout,
+            "videos": videos,
+            "surfaces": surfaces,
+        })
+        .to_string();
+        if let Ok(mut shared) = self.remote_state.lock()
+            && *shared != state
+        {
+            *shared = state;
+        }
+    }
+
     fn handle_control(&mut self, event: ControlEvent) {
         match event {
             ControlEvent::Midi(ev) => {
@@ -815,6 +977,14 @@ impl Running {
                 let mut settings = self.project.scene_settings;
                 settings.fade = seconds;
                 self.live_edit(Command::SetSceneSettings { settings });
+            }
+            OscCommand::Cycle(on) => {
+                let mut settings = self.project.scene_settings;
+                settings.cycle = on.unwrap_or(!settings.cycle);
+                let rest = self.apply(vec![EditorAction::Apply(Command::SetSceneSettings {
+                    settings,
+                })]);
+                debug_assert!(rest.is_empty());
             }
             OscCommand::Opacity(surface, opacity) => {
                 if let Some(id) = self.find_surface(&surface) {
@@ -936,6 +1106,8 @@ impl Running {
         self.update_inputs();
         self.update_lost();
         self.sync_osc();
+        self.sync_remote();
+        self.publish_remote_state();
         let ready = self.files_ready();
         if self.live.tick(&mut self.project, Instant::now(), ready) {
             self.mark_changed();
@@ -1061,6 +1233,8 @@ impl Running {
             midi_ports: &midi_ports,
             learning: self.learning.as_ref(),
             autostart: self.autostart,
+            remote_status: self.remote_status.as_deref(),
+            remote_urls: &self.remote_urls,
         };
         let nothing = blotter_ui::Preview {
             clip: egui::Rect::NOTHING,

@@ -7,6 +7,7 @@ use blotter_core::{ControlAction, MidiBinding, MidiInput};
 
 pub mod midi;
 pub mod osc;
+pub mod remote;
 
 pub enum ControlEvent {
     Midi(midi::MidiEvent),

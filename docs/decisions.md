@@ -358,6 +358,29 @@ blotter         the binary: windows, event loop, mode selection
 - Losses and recoveries are logged at warn/info, the record of an
   unattended night.
 
+### Phone remote
+
+- The roadmap said "the same binary in controller mode on Android". A web
+  page served by Blotter does the job sooner and better for this use: any
+  phone works (iPhones too), there is nothing to install or update, and
+  the remote always matches the running version. A native app would add
+  an Android build, signing and a store listing for no gain in control.
+  The Android build of Blotter itself stays in milestone 3.
+- A small HTTP/1.1 server on std's `TcpListener` (one thread per
+  connection, at most 32, `Connection: close`), off by default like OSC.
+  The page is one embedded HTML file with no external resources; it polls
+  `/api/state` every second and posts actions. The state is JSON the
+  editor writes each frame it draws; commands reuse the OSC command type,
+  so both remotes behave the same.
+- Access: a random 10-character code in the link (`k=`), stored in the
+  project with the port, so phone bookmarks survive restarts. Requests
+  without it get 403. "New access code" revokes old links. No TLS: phones
+  would warn about a self-signed certificate, and the threat is someone on
+  the venue Wi-Fi, which the code covers.
+- The QR code (`qrcode` crate) shows the first link; private LAN
+  addresses come before VPN ones, and there's a menu when the computer is
+  on several networks. Addresses are looked up again every 5 s.
+
 ### Start at login and crash restart
 
 - `--supervise` runs Blotter as a child process and starts it again when

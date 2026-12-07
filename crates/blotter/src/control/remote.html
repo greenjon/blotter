@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#16171d">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Blotter remote</title>
+<style>
+  :root {
+    --bg: #16171d; --panel: #22242d; --line: #343744; --text: #e8e9ee;
+    --dim: #9a9cab; --accent: #3d7bfd; --live: #3cbe5a; --warn: #e6aa28;
+    --bad: #e63c32; --black: #7a1414;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.35 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { padding: max(12px, env(safe-area-inset-top)) 12px
+    max(24px, env(safe-area-inset-bottom)); max-width: 720px; margin: 0 auto; }
+  header { display: flex; align-items: baseline; justify-content: space-between;
+    gap: 8px; margin-bottom: 10px; }
+  h1 { font-size: 18px; margin: 0; font-weight: 600; overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em;
+    color: var(--dim); margin: 18px 0 8px; font-weight: 600; }
+  #conn { font-size: 13px; color: var(--dim); white-space: nowrap; }
+  #conn.down { color: var(--bad); }
+  button { font: inherit; color: var(--text); background: var(--panel);
+    border: 1px solid var(--line); border-radius: 12px; padding: 14px 10px;
+    min-height: 52px; cursor: pointer; touch-action: manipulation; }
+  button:active { filter: brightness(1.3); }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; }
+  #scenes { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+    gap: 8px; }
+  #scenes button { text-align: left; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; }
+  #scenes button .n { color: var(--dim); margin-right: 6px; }
+  #scenes button.active { background: var(--accent); border-color: var(--accent); }
+  #scenes button.active .n { color: #dfe8ff; }
+  #blackout.on { background: var(--black); border-color: var(--bad); font-weight: 700; }
+  #cycle.on { border-color: var(--live); color: var(--live); }
+  .slider { display: flex; align-items: center; gap: 12px; background: var(--panel);
+    border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; }
+  .slider label { min-width: 64px; }
+  .slider output { min-width: 40px; text-align: right; color: var(--dim);
+    font-variant-numeric: tabular-nums; }
+  input[type=range] { flex: 1; height: 36px; accent-color: var(--accent); }
+  .surface { background: var(--panel); border: 1px solid var(--line);
+    border-radius: 12px; padding: 8px 12px; margin-bottom: 8px; }
+  .surface .top { display: flex; align-items: center; gap: 10px; }
+  .surface .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .surface .why { font-size: 13px; color: var(--warn); margin-top: 2px; }
+  .surface button { min-height: 40px; padding: 6px 12px; }
+  .surface button.off { color: var(--dim); }
+  .surface input { width: 100%; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+  .dot.live { background: var(--live); } .dot.starting { background: var(--warn); }
+  .dot.lost { background: var(--bad); } .dot.builtin { background: transparent; }
+  .note { color: var(--dim); font-size: 14px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header><h1 id="title">Blotter</h1><span id="conn">Connecting…</span></header>
+
+<h2>Scenes <span id="next" class="note"></span></h2>
+<div id="scenes"></div>
+<p id="noscenes" class="note hidden">No scenes yet. Save some in the editor.</p>
+<div class="row" style="margin-top:8px">
+  <button id="prev">◀ Previous</button>
+  <button id="nextbtn">Next ▶</button>
+</div>
+
+<h2>Output</h2>
+<div class="row">
+  <button id="blackout">Blackout</button>
+  <button id="cycle">Cycle</button>
+  <button id="restart">Restart videos</button>
+</div>
+<div class="slider" style="margin-top:8px">
+  <label for="master">Master</label>
+  <input id="master" type="range" min="0" max="1" step="0.01" value="1">
+  <output id="masterv">100%</output>
+</div>
+
+<h2>Surfaces</h2>
+<div id="surfaces"></div>
+
+<script>
+"use strict";
+const key = new URLSearchParams(location.search).get("k") || "";
+const $ = (id) => document.getElementById(id);
+let state = null;
+// While a slider is being moved, ignore the state for it, so it doesn't
+// jump back under the finger.
+const touching = new Map();
+
+function send(params) {
+  const body = new URLSearchParams(params);
+  return fetch("/api/action?k=" + encodeURIComponent(key), { method: "POST", body })
+    .then(() => poll()).catch(() => {});
+}
+
+// Sends slider moves at most every 80 ms; the final value is sent when the
+// finger lifts (the "change" event).
+function throttled(fn) {
+  let waiting = false;
+  return (v) => {
+    if (waiting) return;
+    waiting = true;
+    fn(v);
+    setTimeout(() => { waiting = false; }, 80);
+  };
+}
+
+function pct(v) { return Math.round(v * 100) + "%"; }
+
+function render(s) {
+  state = s;
+  $("title").textContent = s.project ? "Blotter · " + s.project : "Blotter";
+  // Scenes: rebuilt when the list changes, otherwise just re-marked.
+  const box = $("scenes");
+  const names = s.scenes.map((x) => x.name).join("\n");
+  if (box.dataset.names !== names) {
+    box.dataset.names = names;
+    box.replaceChildren(...s.scenes.map((sc, i) => {
+      const b = document.createElement("button");
+      const n = document.createElement("span");
+      n.className = "n"; n.textContent = i + 1;
+      b.append(n, document.createTextNode(sc.name));
+      b.onclick = () => send({ a: "scene", n: i + 1 });
+      return b;
+    }));
+  }
+  s.scenes.forEach((sc, i) => box.children[i].classList.toggle("active", sc.active));
+  $("noscenes").classList.toggle("hidden", s.scenes.length > 0);
+  $("next").textContent = s.next_in != null ? "· next in " + Math.ceil(s.next_in) + " s" : "";
+
+  const bo = $("blackout");
+  bo.classList.toggle("on", s.blackout);
+  bo.textContent = s.blackout ? "BLACKOUT" : "Blackout";
+  $("cycle").classList.toggle("on", s.cycle);
+  $("cycle").textContent = s.cycle ? "Cycling" : "Cycle";
+  $("restart").classList.toggle("hidden", !s.videos);
+  if (!touching.get("master")) {
+    $("master").value = s.master;
+    $("masterv").textContent = pct(s.master);
+  }
+
+  const list = $("surfaces");
+  const sig = s.surfaces.map((x) => x.name).join("\n");
+  if (list.dataset.sig !== sig) {
+    list.dataset.sig = sig;
+    list.replaceChildren(...s.surfaces.map((sf, i) => {
+      const el = document.createElement("div");
+      el.className = "surface";
+      el.innerHTML = '<div class="top"><span class="dot"></span><span class="name"></span>' +
+        '<button></button></div><div class="why"></div><input type="range" min="0" max="1" step="0.01">';
+      el.querySelector(".name").textContent = sf.name;
+      const n = i + 1;
+      el.querySelector("button").onclick = () =>
+        send({ a: "visible", n, on: state.surfaces[i].visible ? 0 : 1 });
+      const range = el.querySelector("input");
+      const push = throttled((v) => send({ a: "opacity", n, v }));
+      range.oninput = () => { touching.set("s" + i, true); push(range.value); };
+      range.onchange = () => {
+        send({ a: "opacity", n, v: range.value });
+        setTimeout(() => touching.delete("s" + i), 400);
+      };
+      return el;
+    }));
+  }
+  s.surfaces.forEach((sf, i) => {
+    const el = list.children[i];
+    el.querySelector(".dot").className = "dot " + sf.status;
+    const why = el.querySelector(".why");
+    why.textContent = sf.why || "";
+    why.classList.toggle("hidden", !sf.why);
+    const vis = el.querySelector("button");
+    vis.textContent = sf.visible ? "Shown" : "Hidden";
+    vis.classList.toggle("off", !sf.visible);
+    if (!touching.get("s" + i)) el.querySelector("input").value = sf.opacity;
+  });
+}
+
+let failures = 0;
+function poll() {
+  return fetch("/api/state?k=" + encodeURIComponent(key), { cache: "no-store" })
+    .then((r) => {
+      if (r.status === 403) throw new Error("code");
+      return r.json();
+    })
+    .then((s) => {
+      failures = 0;
+      $("conn").textContent = s.show_mode ? "Connected · show mode" : "Connected";
+      $("conn").classList.remove("down");
+      render(s);
+    })
+    .catch((e) => {
+      failures++;
+      $("conn").textContent = e.message === "code"
+        ? "Wrong link: scan the code in Blotter again" : "Can't reach Blotter";
+      $("conn").classList.add("down");
+    });
+}
+
+$("prev").onclick = () => send({ a: "previous" });
+$("nextbtn").onclick = () => send({ a: "next" });
+$("blackout").onclick = () => send({ a: "blackout", on: state && state.blackout ? 0 : 1 });
+$("cycle").onclick = () => send({ a: "cycle", on: state && state.cycle ? 0 : 1 });
+$("restart").onclick = () => send({ a: "restart" });
+const master = $("master");
+const pushMaster = throttled((v) => send({ a: "master", v }));
+master.oninput = () => {
+  touching.set("master", true);
+  $("masterv").textContent = pct(master.value);
+  pushMaster(master.value);
+};
+master.onchange = () => {
+  send({ a: "master", v: master.value });
+  setTimeout(() => touching.delete("master"), 400);
+};
+
+// The page arrives with the state at the time, so it shows at once.
+const initial = /*STATE*/null;
+if (initial) {
+  $("conn").textContent = initial.show_mode ? "Connected · show mode" : "Connected";
+  render(initial);
+}
+poll();
+setInterval(poll, 1000);
+</script>
+</body>
+</html>

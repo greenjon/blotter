@@ -81,7 +81,34 @@ pub struct ControlSettings {
     /// Listen for OSC on this UDP port (all network interfaces).
     pub osc_port: Option<u16>,
     pub midi: Vec<MidiBinding>,
+    /// Serve the phone remote on this TCP port (all network interfaces).
+    pub remote_port: Option<u16>,
+    /// The access code in the remote's link: without it the remote does
+    /// nothing, so others on a shared network can't take over the show.
+    pub remote_key: String,
 }
 
 /// The usual OSC port for show control apps.
 pub const DEFAULT_OSC_PORT: u16 = 9000;
+/// The phone remote's default port.
+pub const DEFAULT_REMOTE_PORT: u16 = 8765;
+
+impl ControlSettings {
+    /// A fresh random access code for the phone remote.
+    pub fn new_remote_key() -> String {
+        use std::hash::{BuildHasher, Hasher};
+        const ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
+        // std's hasher keys are random per process: good enough for a code
+        // that keeps strangers on the festival Wi-Fi out.
+        let mut bits = std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish();
+        (0..10)
+            .map(|_| {
+                let c = ALPHABET[(bits % ALPHABET.len() as u64) as usize];
+                bits /= ALPHABET.len() as u64;
+                char::from(c)
+            })
+            .collect()
+    }
+}
