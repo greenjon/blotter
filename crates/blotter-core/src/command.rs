@@ -60,6 +60,11 @@ pub enum Command {
         id: SurfaceId,
         corners: [Vec2; 4],
     },
+    /// Replace the corners of several surfaces at once (move, scale or
+    /// keystone a group). All or nothing.
+    SetGroupCorners {
+        corners: Vec<(SurfaceId, [Vec2; 4])>,
+    },
     /// Move a non-corner mesh point, in the surface's local space.
     SetMeshPoint {
         id: SurfaceId,
@@ -272,6 +277,22 @@ impl Command {
                 let old = std::mem::replace(&mut s.corners, corners);
                 SetCorners { id, corners: old }
             }
+            SetGroupCorners { corners } => {
+                for &(id, new) in &corners {
+                    let s = project.surface(id).ok_or(missing(id))?;
+                    if !is_convex_quad(new) && is_convex_quad(s.corners) {
+                        return Err(CommandError::WouldFold);
+                    }
+                }
+                let old = corners
+                    .into_iter()
+                    .map(|(id, new)| {
+                        let s = project.surface_mut(id).expect("checked above");
+                        (id, std::mem::replace(&mut s.corners, new))
+                    })
+                    .collect();
+                SetGroupCorners { corners: old }
+            }
             SetMeshPoint { id, index, pos } => {
                 let s = project.surface_mut(id).ok_or(missing(id))?;
                 let old = s
@@ -456,6 +477,7 @@ impl Command {
             | SetLocked { .. }
             | SetCorner { .. }
             | SetCorners { .. }
+            | SetGroupCorners { .. }
             | SetMeshPoint { .. }
             | SetMesh { .. }
             | AddMask { .. }
@@ -478,6 +500,7 @@ impl Command {
             Command::SetInput { id, .. } => Some((7, id.0, 0)),
             Command::SetColor { id, .. } => Some((9, id.0, 0)),
             Command::SetCorners { id, .. } => Some((10, id.0, 0)),
+            Command::SetGroupCorners { .. } => Some((14, 0, 0)),
             // Dragging through colours in a picker is one step.
             Command::SetSource {
                 id,

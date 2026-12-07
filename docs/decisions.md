@@ -235,6 +235,27 @@ blotter         the binary: windows, event loop, mode selection
   out. It is turned off with `GL_FRAMEBUFFER_SRGB` where the driver allows
   (`GL_EXT_sRGB_write_control` on GLES).
 
+### Groups
+
+- Several surfaces are selected with Ctrl/⌘-click in the list (or All),
+  and get a shared frame: at first the bounding box of their corners.
+  Dragging inside it moves them, dragging a corner scales and keystones
+  them, Shift-dragging a corner rotates and scales about the centre, and
+  the arrow keys nudge them.
+- Moving the frame maps the old frame onto the new one with a perspective
+  transform, applied to every surface's corners. Each surface is drawn
+  through the perspective map of its own corners, and perspective maps
+  compose, so the group moves as one picture: mesh bends and masks follow
+  exactly. This is the fix for a bumped projector: select all, then pin
+  the frame's corners back.
+- The frame keeps its shape between drags while the surfaces stay where
+  the group put them, so a keystone can be built up corner by corner. If
+  they move another way (undo, a single corner), it resets to the
+  bounding box.
+- Groups are a selection, not saved. A group transform is one command
+  (`SetGroupCorners`), all or nothing, refused if it would fold any
+  surface.
+
 ## Live use
 
 ### Show mode

@@ -59,7 +59,7 @@ and camera-based auto-calibration.
    adjust levels.
 4. **Remote control.** The same binary in controller mode on an Android
    phone or tablet, over the network.
-5. **Groups.** Move, scale or rotate several surfaces together, for when a
+5. ✅ **Groups.** Move, scale or rotate several surfaces together, for when a
    projector gets bumped.
 6. **Playback controls.** Speed, in/out points, loop modes and synced starts
    for video files.

@@ -8,6 +8,7 @@ use blotter_core::{
 };
 use egui::{Color32, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Sense, Stroke};
 
+mod group;
 mod nudge;
 use nudge::{Handle, snap};
 
@@ -137,6 +138,11 @@ pub struct Editor {
     confirm_exit_show: bool,
     /// The action to bind when learning a MIDI control.
     learn_choice: Option<ControlAction>,
+    /// Surfaces selected along with `selected` (Ctrl/⌘-click in the list),
+    /// to transform together.
+    group: std::collections::BTreeSet<SurfaceId>,
+    group_frame: Option<group::Frame>,
+    group_drag: Option<group::Drag>,
 }
 
 /// Where the host draws the preview: the visible area, and where the whole
@@ -217,6 +223,9 @@ impl Editor {
         if self.selected.and_then(|id| project.surface(id)).is_none() {
             self.selected = project.surfaces.last().map(|s| s.id);
         }
+        let selected = self.selected;
+        self.group
+            .retain(|&id| Some(id) != selected && project.surface(id).is_some());
 
         let mut file_requests = Vec::new();
         shortcuts(ui.ctx(), self.show_mode, &mut actions, &mut file_requests);
@@ -415,7 +424,27 @@ impl Editor {
             }
         });
         if escape {
+            if self.active.is_none() {
+                self.group.clear();
+            }
             self.active = None;
+        }
+        let members = self.group_members(project);
+        if members.len() > 1 && !input {
+            if (dx, dy) != (0.0, 0.0) && !self.group_locked(project) {
+                let [w, h] = info.output_size;
+                let d = Vec2::new(dx / w, dy / h);
+                let corners: group::Corners = members
+                    .iter()
+                    .map(|&(id, c)| (id, c.map(|p| p + d)))
+                    .collect();
+                if let Some(f) = &mut self.group_frame {
+                    f.quad = f.quad.map(|p| p + d);
+                    f.members = corners.clone();
+                }
+                actions.push(EditorAction::Continue(Command::SetGroupCorners { corners }));
+            }
+            return;
         }
         if (dx, dy) == (0.0, 0.0) || s.locked {
             return;
@@ -447,7 +476,23 @@ impl Editor {
             self.undo_bar(ui, info, actions);
         }
 
-        ui.label("Surfaces (top first)");
+        ui.horizontal(|ui| {
+            ui.label("Surfaces (top first)");
+            if !show
+                && project.surfaces.len() > 1
+                && ui
+                    .small_button("All")
+                    .on_hover_text("Select every surface, to move them together")
+                    .clicked()
+            {
+                self.group = project
+                    .surfaces
+                    .iter()
+                    .map(|s| s.id)
+                    .filter(|&id| Some(id) != self.selected)
+                    .collect();
+            }
+        });
         let count = project.surfaces.len();
         for (index, s) in project.surfaces.iter().enumerate().rev() {
             ui.horizontal(|ui| {
@@ -460,11 +505,28 @@ impl Editor {
                 {
                     actions.push(EditorAction::Apply(Command::SetVisible { id, visible }));
                 }
-                if ui
-                    .selectable_label(self.selected == Some(id), &s.name)
-                    .clicked()
-                {
-                    self.selected = Some(id);
+                let in_group = self.group.contains(&id);
+                let r = ui
+                    .selectable_label(self.selected == Some(id) || in_group, &s.name)
+                    .on_hover_text("Ctrl-click (⌘-click) to select several");
+                if r.clicked() {
+                    let adding = ui.input(|i| i.modifiers.command || i.modifiers.shift);
+                    if !adding || show {
+                        self.selected = Some(id);
+                        self.group.clear();
+                    } else if self.selected == Some(id) {
+                        // Hand "selected" to another member, if any.
+                        if let Some(&next) = self.group.iter().next() {
+                            self.group.remove(&next);
+                            self.selected = Some(next);
+                        }
+                    } else if in_group {
+                        self.group.remove(&id);
+                    } else if self.selected.is_none() {
+                        self.selected = Some(id);
+                    } else {
+                        self.group.insert(id);
+                    }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if show {
@@ -521,6 +583,21 @@ impl Editor {
         self.scenes_panel(ui, project, info, actions);
         ui.separator();
 
+        let members = self.group_members(project);
+        if members.len() > 1 {
+            ui.horizontal(|ui| {
+                ui.strong(format!("{} surfaces selected", members.len()));
+                if ui.small_button("Clear").clicked() {
+                    self.group.clear();
+                }
+            });
+            if self.group_locked(project) {
+                ui.label("Some are locked, so they can't be moved.");
+            } else if !show {
+                ui.weak("Drag inside the frame to move them, a corner to scale or keystone, Shift-drag a corner to rotate. Arrow keys nudge.");
+            }
+            ui.separator();
+        }
         if let Some(s) = self.selected.and_then(|id| project.surface(id)) {
             self.surface_controls(ui, s, info, actions);
         }
@@ -1002,6 +1079,162 @@ impl Editor {
         }
     }
 
+    /// The selected surfaces with their corners, if more than one is
+    /// selected (in drawing order).
+    fn group_members(&self, project: &Project) -> group::Corners {
+        if self.group.is_empty() {
+            return Vec::new();
+        }
+        project
+            .surfaces
+            .iter()
+            .filter(|s| Some(s.id) == self.selected || self.group.contains(&s.id))
+            .map(|s| (s.id, s.corners))
+            .collect()
+    }
+
+    fn group_locked(&self, project: &Project) -> bool {
+        self.group_members(project)
+            .iter()
+            .any(|(id, _)| project.surface(*id).is_some_and(|s| s.locked))
+    }
+
+    /// A frame around the selected surfaces, to transform them together.
+    fn group_handles(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: Rect,
+        project: &Project,
+        members: group::Corners,
+        actions: &mut Vec<EditorAction>,
+    ) {
+        let to_screen = |p: Vec2| rect.min + egui::vec2(p.x * rect.width(), p.y * rect.height());
+        let from_screen = |p: Pos2| {
+            let n = (p - rect.min) / rect.size();
+            Vec2::new(n.x, n.y)
+        };
+        let painter = ui.painter_at(rect);
+        let yellow = Color32::from_rgb(255, 200, 0);
+        for s in project.drawn_surfaces() {
+            let member = members.iter().any(|(id, _)| *id == s.id);
+            let colour = if member {
+                yellow.gamma_multiply(0.7)
+            } else {
+                Color32::from_gray(120)
+            };
+            let h = s.homography();
+            let outline: Vec<Pos2> = s
+                .mesh
+                .outline(CURVE_SAMPLES)
+                .into_iter()
+                .filter_map(|p| h.and_then(|h| h.apply(p)).map(to_screen))
+                .collect();
+            painter.add(egui::Shape::closed_line(outline, Stroke::new(1.0, colour)));
+        }
+
+        let Some(bbox) = group::bounding_quad(&members) else {
+            return;
+        };
+        let quad = match &self.group_frame {
+            Some(f) if f.members == members => f.quad,
+            _ => bbox,
+        };
+        self.group_frame = Some(group::Frame {
+            members: members.clone(),
+            quad,
+        });
+        let screen = quad.map(to_screen);
+        let locked = self.group_locked(project);
+        let frame_colour = if locked {
+            Color32::from_gray(140)
+        } else {
+            yellow
+        };
+        haloed_outline(&painter, &screen, 2.0, frame_colour);
+        if locked {
+            return;
+        }
+
+        // Moves the group to a new frame, from where the drag started.
+        let mut move_to = |editor: &mut Self, r: &egui::Response, new: [Vec2; 4]| {
+            let Some(drag) = &editor.group_drag else {
+                return;
+            };
+            if let Some(corners) = group::transform(&drag.start.members, drag.start.quad, new) {
+                editor.group_frame = Some(group::Frame {
+                    members: corners.clone(),
+                    quad: new,
+                });
+                actions.push(gesture(r, Command::SetGroupCorners { corners }));
+            }
+        };
+
+        // Dragging inside the frame moves the group. Added first, so the
+        // corner handles win over it.
+        let body = ui.interact(rect, ui.make_persistent_id("group-body"), Sense::drag());
+        if body.drag_started_by(egui::PointerButton::Primary)
+            && let Some(pos) = body.interact_pointer_pos()
+            && inside_quad(screen, pos)
+        {
+            self.group_drag = Some(group::Drag {
+                start: group::Frame {
+                    members: members.clone(),
+                    quad,
+                },
+                grab: from_screen(pos),
+            });
+        }
+        if body.dragged_by(egui::PointerButton::Primary)
+            && let Some(pos) = body.interact_pointer_pos()
+            && let Some(drag) = &self.group_drag
+        {
+            let d = from_screen(pos) - drag.grab;
+            let new = drag.start.quad.map(|p| p + d);
+            move_to(self, &body, new);
+        }
+
+        for (corner, &centre) in screen.iter().enumerate() {
+            let hit = Rect::from_center_size(centre, egui::Vec2::splat(HANDLE_RADIUS * 3.0));
+            let r = ui.interact(
+                hit,
+                ui.make_persistent_id(("group-corner", corner)),
+                Sense::drag(),
+            );
+            if r.drag_started_by(egui::PointerButton::Primary) {
+                self.group_drag = Some(group::Drag {
+                    start: group::Frame {
+                        members: members.clone(),
+                        quad,
+                    },
+                    grab: quad[corner],
+                });
+            }
+            if r.dragged_by(egui::PointerButton::Primary)
+                && let Some(pos) = r.interact_pointer_pos()
+                && let Some(drag) = &self.group_drag
+            {
+                let pos = from_screen(pos);
+                let new = if ui.input(|i| i.modifiers.shift) {
+                    group::rotate_scale(drag.start.quad, drag.start.quad[corner], pos)
+                } else {
+                    let mut q = drag.start.quad;
+                    q[corner] = pos;
+                    q
+                };
+                move_to(self, &r, new);
+            }
+            let fill = if r.hovered() || r.dragged() {
+                yellow
+            } else {
+                Color32::TRANSPARENT
+            };
+            painter.circle(centre, HANDLE_RADIUS, fill, Stroke::new(2.0, yellow));
+        }
+        if !ui.input(|i| i.pointer.primary_down()) {
+            self.group_drag = None;
+        }
+    }
+
     /// Outlines and draggable corner handles drawn over the preview.
     fn handles(
         &mut self,
@@ -1010,6 +1243,10 @@ impl Editor {
         project: &Project,
         actions: &mut Vec<EditorAction>,
     ) {
+        let members = self.group_members(project);
+        if members.len() > 1 {
+            return self.group_handles(ui, rect, project, members, actions);
+        }
         let to_screen = |p: Vec2| rect.min + egui::vec2(p.x * rect.width(), p.y * rect.height());
         let from_screen = |p: Pos2| {
             let n = (p - rect.min) / rect.size();
