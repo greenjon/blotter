@@ -33,3 +33,10 @@ checks the output and exits (used by CI). `--help` lists them.
 | `blotter` | The executable: windows, GL context, event loop |
 
 Design decisions and their reasons are in [docs/decisions.md](docs/decisions.md).
+
+## License
+
+Blotter is free software: you can redistribute it and/or modify it under the
+terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. See [LICENSE](LICENSE).

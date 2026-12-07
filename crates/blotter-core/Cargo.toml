@@ -3,6 +3,7 @@ name = "blotter-core"
 description = "Blotter project model and commands"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 repository.workspace = true
 publish = false
 

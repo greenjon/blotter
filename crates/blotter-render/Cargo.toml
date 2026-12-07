@@ -3,6 +3,7 @@ name = "blotter-render"
 description = "Blotter OpenGL / OpenGL ES renderer"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 repository.workspace = true
 publish = false
 
