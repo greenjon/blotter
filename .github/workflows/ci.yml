@@ -60,6 +60,10 @@ jobs:
             target/debug/blotter --smoke-frames 5 --gles --dump-frame frames/gles.png
           xvfb-run -a -s "-screen 0 1280x1024x24" \
             target/debug/blotter --smoke-frames 5 --project ci/mesh-test.blotter --dump-frame frames/mesh.png
+          xvfb-run -a -s "-screen 0 1280x1024x24" \
+            target/debug/blotter --smoke-frames 5 --project ci/masks-test.blotter --dump-frame frames/masks.png
+          xvfb-run -a -s "-screen 0 1280x1024x24" \
+            target/debug/blotter --smoke-frames 5 --gles --project ci/masks-test.blotter --dump-frame frames/masks-gles.png
 
       - name: Smoke test (Linux, PipeWire input)
         if: runner.os == 'Linux'
@@ -77,6 +81,7 @@ jobs:
           mkdir -p frames
           target/debug/blotter --smoke-frames 5 --dump-frame frames/core.png
           target/debug/blotter --smoke-frames 5 --project ci/mesh-test.blotter --dump-frame frames/mesh.png
+          target/debug/blotter --smoke-frames 5 --project ci/masks-test.blotter --dump-frame frames/masks.png
 
       - name: Upload rendered frames
         if: always() && runner.os != 'Windows'

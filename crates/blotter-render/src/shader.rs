@@ -23,6 +23,7 @@ void main() {
 pub const WARP_FRAG: &str = r#"
 in vec2 v_uv;
 uniform sampler2D u_texture;
+uniform sampler2D u_mask; // R: union of "show only" masks, G: product of inverted "hide" masks
 uniform float u_opacity;
 uniform float u_bgr;    // 1.0: texture bytes are B,G,R,A
 uniform float u_opaque; // 1.0: fourth byte is padding, not alpha
@@ -32,7 +33,8 @@ void main() {
     vec4 c = texture(u_texture, v_uv);
     c.rgb = mix(c.rgb, c.bgr, u_bgr);
     c.a = mix(c.a, 1.0, u_opaque);
-    o_color = vec4(c.rgb, c.a * u_opacity);
+    vec2 m = texture(u_mask, v_uv).rg;
+    o_color = vec4(c.rgb, c.a * u_opacity * m.r * m.g);
 }
 "#;
 

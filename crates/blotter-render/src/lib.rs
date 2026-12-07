@@ -5,6 +5,7 @@
 //! as `gl_Position.w`, so the GPU's perspective-correct interpolation makes
 //! the warp exact with only two triangles per surface.
 
+mod mask;
 mod shader;
 mod test_pattern;
 
@@ -62,6 +63,8 @@ struct SourceTexture {
 pub struct Renderer {
     program: glow::Program,
     meshes: HashMap<SurfaceId, GpuMesh>,
+    masks: mask::MaskRenderer,
+    u_mask: Option<glow::UniformLocation>,
     test_pattern: glow::Texture,
     /// Shown on surfaces whose source has not delivered a frame.
     no_signal: glow::Texture,
@@ -93,6 +96,8 @@ impl Renderer {
                 u_opaque: gl.get_uniform_location(program, "u_opaque"),
                 program,
                 meshes: HashMap::new(),
+                masks: mask::MaskRenderer::new(gl, flavor)?,
+                u_mask: gl.get_uniform_location(program, "u_mask"),
                 test_pattern,
                 no_signal,
                 sources: HashMap::new(),
@@ -167,6 +172,7 @@ impl Renderer {
     /// renderers (such as egui's) on the same context.
     pub fn draw(&mut self, gl: &glow::Context, project: &Project, viewport: Viewport) {
         self.sync_meshes(gl, project);
+        self.masks.sync(gl, project);
         // SAFETY: GL calls on a current context using objects owned by `self`.
         unsafe {
             gl.viewport(viewport.x, viewport.y, viewport.width, viewport.height);
@@ -189,6 +195,7 @@ impl Renderer {
             gl.use_program(Some(self.program));
             gl.active_texture(glow::TEXTURE0);
             gl.uniform_1_i32(self.u_texture.as_ref(), 0);
+            gl.uniform_1_i32(self.u_mask.as_ref(), 1);
 
             for surface in project.surfaces.iter().filter(|s| s.visible) {
                 let Some(h) = Homography::unit_square_to_quad(surface.corners.map(to_ndc)) else {
@@ -204,6 +211,9 @@ impl Renderer {
                         None => (self.no_signal, false, false),
                     },
                 };
+                gl.active_texture(glow::TEXTURE1);
+                gl.bind_texture(glow::TEXTURE_2D, Some(self.masks.texture(surface.id)));
+                gl.active_texture(glow::TEXTURE0);
                 gl.bind_texture(glow::TEXTURE_2D, Some(texture));
                 gl.uniform_1_f32(self.u_bgr.as_ref(), f32::from(u8::from(bgr)));
                 gl.uniform_1_f32(self.u_opaque.as_ref(), f32::from(u8::from(opaque)));
@@ -227,6 +237,7 @@ impl Renderer {
             for m in self.meshes.values() {
                 m.delete(gl);
             }
+            self.masks.destroy(gl);
             gl.delete_texture(self.test_pattern);
             gl.delete_texture(self.no_signal);
             for s in self.sources.values() {
@@ -383,7 +394,7 @@ fn u32_bytes(data: &[u32]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(data.as_ptr().cast(), std::mem::size_of_val(data)) }
 }
 
-fn as_bytes(data: &[f32]) -> &[u8] {
+pub(crate) fn as_bytes(data: &[f32]) -> &[u8] {
     // SAFETY: f32 has no padding and any byte pattern is a valid u8.
     unsafe { std::slice::from_raw_parts(data.as_ptr().cast(), std::mem::size_of_val(data)) }
 }

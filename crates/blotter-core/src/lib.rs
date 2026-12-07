@@ -7,10 +7,12 @@
 mod command;
 pub mod file;
 mod geom;
+mod mask;
 mod mesh;
 mod model;
 
 pub use command::{Command, CommandError, History};
 pub use geom::{Homography, Vec2};
+pub use mask::{MAX_FEATHER, Mask, MaskMode};
 pub use mesh::{Interpolation, MAX_POINTS, Mesh};
 pub use model::{Project, Source, Surface, SurfaceId};

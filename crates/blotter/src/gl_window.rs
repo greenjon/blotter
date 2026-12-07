@@ -150,7 +150,12 @@ fn create_surface(
     config: &Config,
     window: &Window,
 ) -> Result<Surface<WindowSurface>, Box<dyn Error>> {
-    let attributes = window.build_surface_attributes(Default::default())?;
+    // Ask for a linear (non-sRGB) surface. GLES has no switch to turn sRGB
+    // encoding off, so an sRGB surface would gamma-encode every pixel twice
+    // and wash out the projection.
+    let builder =
+        glutin::surface::SurfaceAttributesBuilder::<WindowSurface>::new().with_srgb(Some(false));
+    let attributes = window.build_surface_attributes(builder)?;
     // SAFETY: the caller keeps the window alive for as long as the surface (GlWindow field order).
     Ok(unsafe {
         config

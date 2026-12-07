@@ -112,6 +112,29 @@ blotter         the binary: windows, event loop, mode selection
   vertices per surface, and applies the corner homography in the vertex
   shader. Texturing stays perspective-correct inside every cell.
 
+### Masks
+
+- Mask points live in the surface's texture space, so a mask stays on the
+  same part of the image (and the same part of the physical object) when
+  corners or mesh points move. On screen, mask edges bend with the mesh.
+- A polygon surface is an ordinary surface with "show only inside" masks.
+  There is no separate polygon surface type, so every surface keeps the same
+  warp tools.
+- Each masked surface gets a 1024² RG8 mask texture, rebuilt only when its
+  masks change. R is the union of show-only masks; G is the product of the
+  hide masks' complements. Polygons are filled with the stencil even-odd
+  trick (any shape, concave or self-intersecting), then softened with a
+  separable Gaussian blur. The surface shader multiplies alpha by R·G.
+- Dragging a mask point on screen is inverted back to texture space through
+  the corner homography and then the mesh (Newton's method).
+
+### Colour
+
+- Blotter writes colours to the window unchanged. GLES under X11 can hand
+  out an sRGB framebuffer with encoding on by default, which washed colours
+  out. It is turned off with `GL_FRAMEBUFFER_SRGB` where the driver allows
+  (`GL_EXT_sRGB_write_control` on GLES).
+
 ## Video input
 
 ### PipeWire (implemented)

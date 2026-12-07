@@ -3,6 +3,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::geom::Vec2;
+use crate::mask::Mask;
 use crate::mesh::Mesh;
 use crate::model::{Project, Source, Surface, SurfaceId};
 
@@ -10,9 +11,11 @@ use crate::model::{Project, Source, Surface, SurfaceId};
 /// can be undone, logged, or sent to a remote render node.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Command {
-    /// Create a surface with a fresh id, on top of the others.
+    /// Create a surface with a fresh id, on top of the others. A "show only"
+    /// mask gives it a non-rectangular outline.
     NewSurface {
         name: String,
+        masks: Vec<Mask>,
     },
     /// Insert a complete surface at `index` (clamped). Used by undo/redo.
     InsertSurface {
@@ -37,6 +40,29 @@ pub enum Command {
     SetMesh {
         id: SurfaceId,
         mesh: Mesh,
+    },
+    /// Insert a mask at `index` (clamped).
+    AddMask {
+        id: SurfaceId,
+        index: usize,
+        mask: Mask,
+    },
+    RemoveMask {
+        id: SurfaceId,
+        index: usize,
+    },
+    /// Replace a mask (mode, feather, name, added or removed points).
+    SetMask {
+        id: SurfaceId,
+        index: usize,
+        mask: Mask,
+    },
+    /// Move one point of a mask, in the surface's texture space.
+    SetMaskPoint {
+        id: SurfaceId,
+        mask: usize,
+        point: usize,
+        pos: Vec2,
     },
     SetOpacity {
         id: SurfaceId,
@@ -63,6 +89,8 @@ pub enum CommandError {
     NoSuchCorner(usize),
     /// Out of range, or one of the mesh's fixed corners.
     NotAMovablePoint(usize),
+    NoSuchMask(usize),
+    NoSuchMaskPoint(usize),
 }
 
 impl fmt::Display for CommandError {
@@ -72,6 +100,8 @@ impl fmt::Display for CommandError {
             Self::DuplicateSurface(id) => write!(f, "a surface with id {} already exists", id.0),
             Self::NoSuchCorner(i) => write!(f, "corner index {i} is out of range 0..4"),
             Self::NotAMovablePoint(i) => write!(f, "mesh point {i} does not exist or is a corner"),
+            Self::NoSuchMask(i) => write!(f, "no mask {i}"),
+            Self::NoSuchMaskPoint(i) => write!(f, "no mask point {i}"),
         }
     }
 }
@@ -85,9 +115,11 @@ impl Command {
         use Command::*;
         let missing = CommandError::NoSuchSurface;
         Ok(match self {
-            NewSurface { name } => {
+            NewSurface { name, masks } => {
                 let id = project.allocate_id();
-                project.surfaces.push(Surface::new(id, name));
+                let mut surface = Surface::new(id, name);
+                surface.masks = masks;
+                project.surfaces.push(surface);
                 RemoveSurface { id }
             }
             InsertSurface { surface, index } => {
@@ -134,6 +166,54 @@ impl Command {
                 let old = std::mem::replace(&mut s.mesh, mesh);
                 SetMesh { id, mesh: old }
             }
+            AddMask { id, index, mask } => {
+                let s = project.surface_mut(id).ok_or(missing(id))?;
+                let index = index.min(s.masks.len());
+                s.masks.insert(index, mask);
+                RemoveMask { id, index }
+            }
+            RemoveMask { id, index } => {
+                let s = project.surface_mut(id).ok_or(missing(id))?;
+                if index >= s.masks.len() {
+                    return Err(CommandError::NoSuchMask(index));
+                }
+                let mask = s.masks.remove(index);
+                AddMask { id, index, mask }
+            }
+            SetMask { id, index, mask } => {
+                let s = project.surface_mut(id).ok_or(missing(id))?;
+                let slot = s
+                    .masks
+                    .get_mut(index)
+                    .ok_or(CommandError::NoSuchMask(index))?;
+                let old = std::mem::replace(slot, mask);
+                SetMask {
+                    id,
+                    index,
+                    mask: old,
+                }
+            }
+            SetMaskPoint {
+                id,
+                mask,
+                point,
+                pos,
+            } => {
+                let s = project.surface_mut(id).ok_or(missing(id))?;
+                let m = s
+                    .masks
+                    .get_mut(mask)
+                    .ok_or(CommandError::NoSuchMask(mask))?;
+                let old = m
+                    .set_point(point, pos)
+                    .ok_or(CommandError::NoSuchMaskPoint(point))?;
+                SetMaskPoint {
+                    id,
+                    mask,
+                    point,
+                    pos: old,
+                }
+            }
             SetOpacity { id, opacity } => {
                 let s = project.surface_mut(id).ok_or(missing(id))?;
                 let old = std::mem::replace(&mut s.opacity, opacity.clamp(0.0, 1.0));
@@ -165,6 +245,10 @@ impl Command {
             Command::SetOpacity { id, .. } => Some((1, id, 0)),
             Command::SetMeshPoint { id, index, .. } => Some((2, id, index)),
             Command::SetMesh { id, .. } => Some((3, id, 0)),
+            Command::SetMask { id, index, .. } => Some((4, id, index)),
+            Command::SetMaskPoint {
+                id, mask, point, ..
+            } => Some((5, id, (mask << 16) | point)),
             _ => None,
         }
     }
@@ -256,8 +340,14 @@ mod tests {
         let mut h = History::default();
         let id = first_id(&p);
 
-        h.apply(&mut p, Command::NewSurface { name: "Two".into() })
-            .unwrap();
+        h.apply(
+            &mut p,
+            Command::NewSurface {
+                name: "Two".into(),
+                masks: vec![],
+            },
+        )
+        .unwrap();
         h.apply(&mut p, Command::SetVisible { id, visible: false })
             .unwrap();
         let source = Source::PipeWire {
@@ -279,8 +369,14 @@ mod tests {
     fn remove_then_undo_restores_position() {
         let mut p = Project::with_default_surface();
         let mut h = History::default();
-        h.apply(&mut p, Command::NewSurface { name: "Two".into() })
-            .unwrap();
+        h.apply(
+            &mut p,
+            Command::NewSurface {
+                name: "Two".into(),
+                masks: vec![],
+            },
+        )
+        .unwrap();
         let before = p.surfaces.clone();
         let id = first_id(&p);
         h.apply(&mut p, Command::RemoveSurface { id }).unwrap();
@@ -359,12 +455,76 @@ mod tests {
     }
 
     #[test]
+    fn mask_commands_undo() {
+        use crate::mask::MaskMode;
+        let mut p = Project::with_default_surface();
+        let mut h = History::default();
+        let id = first_id(&p);
+        let original = p.clone();
+
+        let tri = Mask::triangle("Gable", MaskMode::ShowOnly);
+        h.apply(
+            &mut p,
+            Command::AddMask {
+                id,
+                index: 9,
+                mask: tri.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(p.surfaces[0].masks, vec![tri.clone()]);
+        for step in 0..3 {
+            let pos = Vec2::new(0.5, step as f32 * 0.1);
+            let cmd = Command::SetMaskPoint {
+                id,
+                mask: 0,
+                point: 0,
+                pos,
+            };
+            h.apply_merging(&mut p, cmd).unwrap();
+        }
+        let mut soft = p.surfaces[0].masks[0].clone();
+        soft.set_feather(0.1);
+        h.apply(
+            &mut p,
+            Command::SetMask {
+                id,
+                index: 0,
+                mask: soft,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            Command::SetMaskPoint {
+                id,
+                mask: 0,
+                point: 7,
+                pos: Vec2::default()
+            }
+            .apply(&mut p),
+            Err(CommandError::NoSuchMaskPoint(7))
+        );
+        h.apply(&mut p, Command::RemoveMask { id, index: 0 })
+            .unwrap();
+        assert!(p.surfaces[0].masks.is_empty());
+
+        h.undo(&mut p); // remove
+        assert_eq!(p.surfaces[0].masks[0].feather(), 0.1);
+        h.undo(&mut p); // feather
+        h.undo(&mut p); // whole drag
+        assert_eq!(p.surfaces[0].masks, vec![tri]);
+        h.undo(&mut p); // add
+        assert_eq!(p, original);
+    }
+
+    #[test]
     fn new_ids_never_reuse_removed_ones() {
         let mut p = Project::with_default_surface();
         let id = first_id(&p);
         Command::RemoveSurface { id }.apply(&mut p).unwrap();
         Command::NewSurface {
             name: "Again".into(),
+            masks: vec![],
         }
         .apply(&mut p)
         .unwrap();

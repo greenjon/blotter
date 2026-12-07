@@ -28,8 +28,10 @@ and camera-based auto-calibration.
 2. ✅ **Mesh warp.** A grid of up to 33×33 control points that bends a
    surface smoothly (Catmull-Rom) or in straight segments, for rounded and
    uneven surfaces. A plain quad is the 2×2 case.
-3. **Polygon surfaces and masks.** Arbitrary outlines, plus per-surface
-   masks with feathered edges and an invert option.
+3. ✅ **Polygon surfaces and masks.** Each surface has any number of
+   polygon masks with soft edges. A mask either hides what is inside it or
+   shows only what is inside it, which gives a surface any outline. New
+   surfaces can start as a quad, triangle or circle.
 4. **Input region.** Each surface shows a chosen region of its source, so one
    video can span many surfaces (for example, the windows of a building).
 5. **Layers.** Order, opacity, blend modes (normal, add, multiply, screen),

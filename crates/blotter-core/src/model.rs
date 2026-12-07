@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::geom::{Homography, Vec2};
+use crate::mask::Mask;
 use crate::mesh::Mesh;
 
 /// Stable identifier for a surface within a project.
@@ -32,6 +33,10 @@ pub struct Surface {
     /// Bends the surface within its corners. Older files have none: a plain quad.
     #[serde(default)]
     pub mesh: Mesh,
+    /// Applied in order: "show only" masks combine as a union, "hide" masks
+    /// then cut holes.
+    #[serde(default)]
+    pub masks: Vec<Mask>,
     pub opacity: f32,
     pub visible: bool,
 }
@@ -49,6 +54,7 @@ impl Surface {
                 Vec2::new(0.25, 0.75),
             ],
             mesh: Mesh::default(),
+            masks: Vec::new(),
             opacity: 1.0,
             visible: true,
         }

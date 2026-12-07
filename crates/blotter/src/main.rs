@@ -153,6 +153,7 @@ impl App {
             )
         };
         log::info!("GL: {status} ({:?})", gl.flavor);
+        disable_srgb_writes(&glow, gl.flavor);
 
         let renderer =
             Renderer::new(&glow, gl.flavor).map_err(|e| format!("renderer setup failed: {e}"))?;
@@ -634,6 +635,23 @@ impl Running {
             }
         }
         deferred
+    }
+}
+
+/// Turns off sRGB encoding of framebuffer writes. Blotter passes colours
+/// through untouched, but some window systems (Mesa on X11) hand out sRGB
+/// framebuffers, and GLES encodes for them by default, which washes the image
+/// out. Desktop GL leaves encoding off unless asked, so this is a no-op there.
+fn disable_srgb_writes(gl: &glow::Context, flavor: blotter_render::GlFlavor) {
+    let can_disable = flavor == blotter_render::GlFlavor::Core33
+        || gl
+            .supported_extensions()
+            .contains("GL_EXT_sRGB_write_control");
+    if can_disable {
+        // SAFETY: the context is current.
+        unsafe { gl.disable(glow::FRAMEBUFFER_SRGB) };
+    } else {
+        log::warn!("cannot turn off sRGB framebuffer encoding; colours may look washed out");
     }
 }
 

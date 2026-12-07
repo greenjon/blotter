@@ -205,6 +205,42 @@ impl Mesh {
         self.points[self.index(c as usize, r as usize)]
     }
 
+    /// The surface parameters `(u, v)` whose local position is `local`: the
+    /// inverse of [`eval`](Self::eval), found by Newton's method. Returns `None`
+    /// if `local` is not on the surface.
+    pub fn invert(&self, local: Vec2) -> Option<Vec2> {
+        if self.is_unbent() {
+            let inside = (0.0..=1.0).contains(&local.x) && (0.0..=1.0).contains(&local.y);
+            return inside.then_some(local);
+        }
+        const H: f32 = 1e-3;
+        let mut uv = Vec2::new(local.x.clamp(0.0, 1.0), local.y.clamp(0.0, 1.0));
+        for _ in 0..30 {
+            let err = self.eval(uv.x, uv.y) - local;
+            if err.x.hypot(err.y) < 1e-6 {
+                return Some(uv);
+            }
+            // Central differences, kept inside the domain.
+            let du = self.eval((uv.x + H).min(1.0), uv.y) - self.eval((uv.x - H).max(0.0), uv.y);
+            let dv = self.eval(uv.x, (uv.y + H).min(1.0)) - self.eval(uv.x, (uv.y - H).max(0.0));
+            let su = (uv.x + H).min(1.0) - (uv.x - H).max(0.0);
+            let sv = (uv.y + H).min(1.0) - (uv.y - H).max(0.0);
+            let (a, c) = (du.x / su, du.y / su);
+            let (b, d) = (dv.x / sv, dv.y / sv);
+            let det = a * d - b * c;
+            if det.abs() < 1e-12 {
+                return None;
+            }
+            let step = Vec2::new((d * err.x - b * err.y) / det, (a * err.y - c * err.x) / det);
+            uv = Vec2::new(
+                (uv.x - step.x).clamp(0.0, 1.0),
+                (uv.y - step.y).clamp(0.0, 1.0),
+            );
+        }
+        let err = self.eval(uv.x, uv.y) - local;
+        (err.x.hypot(err.y) < 1e-3).then_some(uv)
+    }
+
     /// A mesh of a different size that follows the current shape as closely
     /// as the new grid allows.
     pub fn resampled(&self, cols: usize, rows: usize) -> Self {
@@ -336,6 +372,24 @@ mod tests {
         ));
         let back = bigger.resampled(3, 3);
         assert!(close(back.points()[back.index(1, 1)], Vec2::new(0.6, 0.4)));
+    }
+
+    #[test]
+    fn invert_undoes_eval() {
+        let mut m = Mesh::grid(4, 4);
+        let i = m.index(1, 1);
+        m.set_point(i, Vec2::new(0.45, 0.2)).unwrap();
+        let j = m.index(2, 2);
+        m.set_point(j, Vec2::new(0.6, 0.75)).unwrap();
+        for (u, v) in [(0.3, 0.3), (0.5, 0.5), (0.9, 0.1), (0.05, 0.95)] {
+            let uv = m.invert(m.eval(u, v)).unwrap();
+            assert!(close(uv, Vec2::new(u, v)), "{u} {v} -> {uv:?}");
+        }
+        assert!(m.invert(Vec2::new(3.0, 3.0)).is_none());
+        assert_eq!(
+            Mesh::grid(3, 3).invert(Vec2::new(0.2, 0.7)),
+            Some(Vec2::new(0.2, 0.7))
+        );
     }
 
     #[test]

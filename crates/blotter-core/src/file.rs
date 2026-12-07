@@ -108,9 +108,12 @@ mod tests {
 
     fn sample() -> Project {
         let mut p = Project::with_default_surface();
-        Command::NewSurface { name: "Two".into() }
-            .apply(&mut p)
-            .unwrap();
+        Command::NewSurface {
+            name: "Two".into(),
+            masks: vec![],
+        }
+        .apply(&mut p)
+        .unwrap();
         let id = p.surfaces[1].id;
         let source = Source::PipeWire { node: "cam".into() };
         Command::SetSource { id, source }.apply(&mut p).unwrap();

@@ -1,7 +1,10 @@
 //! The egui editor. It reads the [`Project`] and returns [`EditorAction`]s;
 //! it never changes the project or touches GL state itself.
 
-use blotter_core::{Command, Interpolation, MAX_POINTS, Mesh, Project, Source, SurfaceId, Vec2};
+use blotter_core::{
+    Command, Homography, Interpolation, MAX_FEATHER, MAX_POINTS, Mask, MaskMode, Mesh, Project,
+    Source, Surface, SurfaceId, Vec2,
+};
 use egui::{Color32, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Sense, Stroke};
 
 /// What the editor wants done this frame, in order.
@@ -64,6 +67,17 @@ pub struct Editor {
     selected: Option<SurfaceId>,
     monitor_choice: usize,
     confirm: Option<Pending>,
+    edit_mode: EditMode,
+    /// Index of the selected mask on the selected surface.
+    selected_mask: usize,
+}
+
+/// Which handles the selected surface shows besides its corners.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum EditMode {
+    #[default]
+    Mesh,
+    Masks,
 }
 
 const HANDLE_RADIUS: f32 = 7.0;
@@ -165,10 +179,28 @@ impl Editor {
                 }
             });
         }
-        if ui.button("Add surface").clicked() {
-            let name = format!("Surface {}", project.surfaces.len() + 1);
-            actions.push(EditorAction::Apply(Command::NewSurface { name }));
-        }
+        ui.menu_button("Add surface", |ui| {
+            let n = project.surfaces.len() + 1;
+            let shapes: [(&str, NewMasks); 3] = [
+                ("Quad", Vec::new),
+                ("Triangle", || {
+                    vec![Mask::triangle("Outline", MaskMode::ShowOnly)]
+                }),
+                ("Circle", || {
+                    let (min, max) = (Vec2::new(0.0, 0.0), Vec2::new(1.0, 1.0));
+                    vec![Mask::ellipse("Outline", MaskMode::ShowOnly, min, max)]
+                }),
+            ];
+            for (label, masks) in shapes {
+                if ui.button(label).clicked() {
+                    let name = format!("{label} {n}");
+                    actions.push(EditorAction::Apply(Command::NewSurface {
+                        name,
+                        masks: masks(),
+                    }));
+                }
+            }
+        });
         ui.separator();
 
         if let Some(s) = self.selected.and_then(|id| project.surface(id)) {
@@ -183,7 +215,15 @@ impl Editor {
                 actions.push(gesture(&r, Command::SetOpacity { id, opacity }));
             }
             source_picker(ui, id, &s.source, info.pipewire_sources, actions);
-            mesh_controls(ui, id, &s.mesh, actions);
+            ui.horizontal(|ui| {
+                ui.label("Edit");
+                ui.selectable_value(&mut self.edit_mode, EditMode::Mesh, "Mesh");
+                ui.selectable_value(&mut self.edit_mode, EditMode::Masks, "Masks");
+            });
+            match self.edit_mode {
+                EditMode::Mesh => mesh_controls(ui, id, &s.mesh, actions),
+                EditMode::Masks => self.mask_controls(ui, s, actions),
+            }
             if ui.button("Remove surface").clicked() {
                 actions.push(EditorAction::Apply(Command::RemoveSurface { id }));
             }
@@ -299,6 +339,15 @@ impl Editor {
             }
 
             if selected
+                && self.edit_mode == EditMode::Masks
+                && let Some(h) = homography
+                && let Some(inverse) = h.inverse()
+            {
+                self.mask_handles(ui, rect, s, h, inverse, actions);
+            }
+
+            if selected
+                && self.edit_mode == EditMode::Mesh
                 && let Some(h) = homography
                 && let Some(inverse) = h.inverse()
             {
@@ -369,6 +418,255 @@ impl Editor {
         }
     }
 }
+
+impl Editor {
+    fn mask_controls(&mut self, ui: &mut egui::Ui, s: &Surface, actions: &mut Vec<EditorAction>) {
+        let id = s.id;
+        for (index, mask) in s.masks.iter().enumerate() {
+            ui.horizontal(|ui| {
+                if ui
+                    .selectable_label(self.selected_mask == index, &mask.name)
+                    .clicked()
+                {
+                    self.selected_mask = index;
+                }
+                let mut mode = mask.mode;
+                egui::ComboBox::from_id_salt(("mask-mode", id, index))
+                    .selected_text(mode_label(mode))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut mode, MaskMode::Hide, mode_label(MaskMode::Hide));
+                        ui.selectable_value(
+                            &mut mode,
+                            MaskMode::ShowOnly,
+                            mode_label(MaskMode::ShowOnly),
+                        );
+                    });
+                if mode != mask.mode {
+                    let mut m = mask.clone();
+                    m.mode = mode;
+                    actions.push(EditorAction::Apply(Command::SetMask { id, index, mask: m }));
+                }
+                if ui.small_button("🗙").on_hover_text("Delete mask").clicked() {
+                    actions.push(EditorAction::Apply(Command::RemoveMask { id, index }));
+                }
+            });
+        }
+        if let Some(mask) = s.masks.get(self.selected_mask) {
+            let index = self.selected_mask;
+            let mut feather = mask.feather() / MAX_FEATHER * 100.0;
+            let r = ui.add(
+                egui::Slider::new(&mut feather, 0.0..=100.0)
+                    .text("Soft edge")
+                    .suffix("%"),
+            );
+            if r.changed() {
+                let mut m = mask.clone();
+                m.set_feather(feather / 100.0 * MAX_FEATHER);
+                actions.push(gesture(&r, Command::SetMask { id, index, mask: m }));
+            }
+        }
+        ui.menu_button("Add mask", |ui| {
+            let (min, max) = (Vec2::new(0.35, 0.35), Vec2::new(0.65, 0.65));
+            let n = s.masks.len() + 1;
+            let new = if ui.button("Rectangle").clicked() {
+                Some(Mask::rectangle(
+                    format!("Mask {n}"),
+                    MaskMode::Hide,
+                    min,
+                    max,
+                ))
+            } else if ui.button("Circle").clicked() {
+                Some(Mask::ellipse(format!("Mask {n}"), MaskMode::Hide, min, max))
+            } else {
+                None
+            };
+            if let Some(mask) = new {
+                let index = s.masks.len();
+                actions.push(EditorAction::Apply(Command::AddMask { id, index, mask }));
+                self.selected_mask = index;
+            }
+        });
+        ui.weak(
+            "Drag points. Double-click an edge to add a point; right-click a point to remove it.",
+        );
+    }
+
+    /// Mask outlines and point handles for the selected surface.
+    fn mask_handles(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: Rect,
+        s: &Surface,
+        homography: Homography,
+        inverse: Homography,
+        actions: &mut Vec<EditorAction>,
+    ) {
+        let painter = ui.painter_at(rect);
+        let uv_to_screen = |uv: Vec2| {
+            let local = s.mesh.eval(uv.x, uv.y);
+            homography
+                .apply(local)
+                .map(|p| rect.min + egui::vec2(p.x * rect.width(), p.y * rect.height()))
+        };
+        let screen_to_uv = |p: Pos2| {
+            let n = (p - rect.min) / rect.size();
+            let local = inverse.apply(Vec2::new(n.x, n.y))?;
+            s.mesh.invert(local)
+        };
+        let id = s.id;
+        let mut point_hovered = false;
+
+        for (m, mask) in s.masks.iter().enumerate() {
+            let active = m == self.selected_mask;
+            let base = match mask.mode {
+                MaskMode::Hide => Color32::from_rgb(255, 90, 90),
+                MaskMode::ShowOnly => Color32::from_rgb(80, 200, 255),
+            };
+            let colour = if active {
+                base
+            } else {
+                base.gamma_multiply(0.5)
+            };
+
+            // Edges are straight in texture space and follow the mesh on screen.
+            let pts = mask.points();
+            let mut outline = Vec::new();
+            for (i, &a) in pts.iter().enumerate() {
+                let b = pts[(i + 1) % pts.len()];
+                for k in 0..MASK_EDGE_SAMPLES {
+                    let t = k as f32 / MASK_EDGE_SAMPLES as f32;
+                    outline.extend(uv_to_screen(a.lerp(b, t)));
+                }
+            }
+            painter.add(egui::Shape::closed_line(
+                outline,
+                Stroke::new(if active { 2.0 } else { 1.0 }, colour),
+            ));
+
+            for (index, &uv) in pts.iter().enumerate() {
+                let Some(centre) = uv_to_screen(uv) else {
+                    continue;
+                };
+                let hit = Rect::from_center_size(centre, egui::Vec2::splat(POINT_RADIUS * 3.0));
+                let r = ui.interact(
+                    hit,
+                    ui.make_persistent_id(("mask-point", id, m, index)),
+                    Sense::click_and_drag(),
+                );
+                point_hovered |= r.hovered();
+                if r.drag_started() || r.clicked() {
+                    self.selected_mask = m;
+                }
+                if r.dragged()
+                    && let Some(pos) = r.interact_pointer_pos()
+                    && let Some(uv) = screen_to_uv(pos)
+                {
+                    let cmd = Command::SetMaskPoint {
+                        id,
+                        mask: m,
+                        point: index,
+                        pos: uv,
+                    };
+                    actions.push(gesture(&r, cmd));
+                }
+                if r.secondary_clicked() {
+                    let mut edited = mask.clone();
+                    if edited.remove_point(index) {
+                        actions.push(EditorAction::Apply(Command::SetMask {
+                            id,
+                            index: m,
+                            mask: edited,
+                        }));
+                    }
+                }
+                let fill = if r.hovered() || r.dragged() {
+                    colour
+                } else {
+                    Color32::TRANSPARENT
+                };
+                let square = Rect::from_center_size(centre, egui::Vec2::splat(POINT_RADIUS * 1.8));
+                painter.rect(
+                    square,
+                    0.0,
+                    fill,
+                    Stroke::new(1.5, colour),
+                    egui::StrokeKind::Middle,
+                );
+            }
+        }
+
+        // Double-click near an edge of the selected mask inserts a point there.
+        let double_click = ui.input(|i| {
+            i.pointer
+                .button_double_clicked(egui::PointerButton::Primary)
+                .then(|| i.pointer.interact_pos())
+                .flatten()
+        });
+        if let Some(click) = double_click.filter(|p| rect.contains(*p) && !point_hovered)
+            && let Some(mask) = s.masks.get(self.selected_mask)
+            && let Some(edge) = nearest_edge(mask, click, &uv_to_screen)
+            && let Some(uv) = screen_to_uv(click)
+        {
+            let mut edited = mask.clone();
+            if edited.insert_point(edge + 1, uv) {
+                let index = self.selected_mask;
+                actions.push(EditorAction::Apply(Command::SetMask {
+                    id,
+                    index,
+                    mask: edited,
+                }));
+            }
+        }
+    }
+}
+
+const MASK_EDGE_SAMPLES: usize = 8;
+/// How close (in points) a double-click must be to an edge to add a point.
+const EDGE_PICK_DISTANCE: f32 = 10.0;
+
+/// The index of the edge (from point `i` to `i + 1`) nearest to `click` on
+/// screen, if within [`EDGE_PICK_DISTANCE`].
+fn nearest_edge(
+    mask: &Mask,
+    click: Pos2,
+    uv_to_screen: &impl Fn(Vec2) -> Option<Pos2>,
+) -> Option<usize> {
+    let pts = mask.points();
+    let mut best: Option<(usize, f32)> = None;
+    for (i, &a) in pts.iter().enumerate() {
+        let b = pts[(i + 1) % pts.len()];
+        let samples: Vec<Pos2> = (0..=MASK_EDGE_SAMPLES)
+            .filter_map(|k| uv_to_screen(a.lerp(b, k as f32 / MASK_EDGE_SAMPLES as f32)))
+            .collect();
+        for seg in samples.windows(2) {
+            let d = distance_to_segment(click, seg[0], seg[1]);
+            if d < EDGE_PICK_DISTANCE && best.is_none_or(|(_, bd)| d < bd) {
+                best = Some((i, d));
+            }
+        }
+    }
+    best.map(|(i, _)| i)
+}
+
+fn distance_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let t = if ab.length_sq() > 0.0 {
+        ((p - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    p.distance(a + ab * t)
+}
+
+fn mode_label(mode: MaskMode) -> &'static str {
+    match mode {
+        MaskMode::Hide => "Hide inside",
+        MaskMode::ShowOnly => "Show only inside",
+    }
+}
+
+/// Makes the outline masks of a new surface shape.
+type NewMasks = fn() -> Vec<Mask>;
 
 /// Samples per span when drawing mesh curves in the editor.
 const CURVE_SAMPLES: usize = 12;
@@ -596,6 +894,13 @@ fn shortcuts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn segment_distance() {
+        let (a, b) = (Pos2::new(0.0, 0.0), Pos2::new(10.0, 0.0));
+        assert_eq!(distance_to_segment(Pos2::new(5.0, 3.0), a, b), 3.0);
+        assert_eq!(distance_to_segment(Pos2::new(-4.0, 3.0), a, b), 5.0);
+    }
 
     #[test]
     fn fit_aspect_letterboxes() {
