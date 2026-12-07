@@ -48,11 +48,16 @@ pub struct Homography(pub [f32; 9]);
 
 impl Homography {
     /// The map that sends the unit square's corners `(0,0), (1,0), (1,1), (0,1)`
-    /// to `quad[0..4]`, in that order. Returns `None` if the quad is degenerate.
+    /// to `quad[0..4]`, in that order. Returns `None` if the quad is degenerate
+    /// or not convex: a folded quad sends part of the square through infinity,
+    /// which would draw garbage across the whole output.
     ///
     /// Uses Heckbert's closed form ("Fundamentals of Texture Mapping and Image
     /// Warping", 1989), computed in f64.
     pub fn unit_square_to_quad(quad: [Vec2; 4]) -> Option<Self> {
+        if !is_convex_quad(quad) {
+            return None;
+        }
         let [x0, x1, x2, x3] = quad.map(|p| f64::from(p.x));
         let [y0, y1, y2, y3] = quad.map(|p| f64::from(p.y));
 
@@ -115,6 +120,33 @@ impl Homography {
         let w = m[2] * p.x + m[5] * p.y + m[8];
         (w.abs() > f32::EPSILON).then(|| Vec2::new(x / w, y / w))
     }
+
+    /// Whether `p` lies safely on the near side of the map's vanishing line.
+    /// Geometry that reaches past it wraps through infinity when drawn. For a
+    /// map from [`Self::unit_square_to_quad`], `w` is 1 at the first corner
+    /// and positive across the whole square.
+    pub fn in_front(&self, p: Vec2) -> bool {
+        let m = &self.0;
+        m[2] * p.x + m[5] * p.y + m[8] > 0.05
+    }
+}
+
+/// Whether the quad's corners, in order, turn the same way at every corner
+/// (either way round: a mirrored surface is fine) with no corner flat or
+/// doubled up.
+pub fn is_convex_quad(quad: [Vec2; 4]) -> bool {
+    let p = quad.map(|v| (f64::from(v.x), f64::from(v.y)));
+    if p.iter().any(|(x, y)| !x.is_finite() || !y.is_finite()) {
+        return false;
+    }
+    let turns: [f64; 4] = std::array::from_fn(|i| {
+        let (a, b, c) = (p[i], p[(i + 1) % 4], p[(i + 2) % 4]);
+        (b.0 - a.0) * (c.1 - b.1) - (b.1 - a.1) * (c.0 - b.0)
+    });
+    // Relative to the quad's size, so the test doesn't depend on units.
+    let scale = turns.iter().map(|t| t.abs()).fold(0.0, f64::max);
+    let eps = scale * 1e-4;
+    scale > 1e-12 && (turns.iter().all(|&t| t > eps) || turns.iter().all(|&t| t < -eps))
 }
 
 #[cfg(test)]
@@ -195,5 +227,24 @@ mod tests {
     fn degenerate_quad_is_rejected() {
         let p = Vec2::new(0.3, 0.3);
         assert!(Homography::unit_square_to_quad([p; 4]).is_none());
+    }
+
+    #[test]
+    fn convexity() {
+        assert!(is_convex_quad(UNIT));
+        let mut mirrored = UNIT;
+        mirrored.swap(1, 3);
+        assert!(is_convex_quad(mirrored));
+        // A corner pulled inside (dart) and across (bow-tie).
+        let mut dart = UNIT;
+        dart[2] = Vec2::new(0.4, 0.4);
+        assert!(!is_convex_quad(dart));
+        assert!(Homography::unit_square_to_quad(dart).is_none());
+        let mut bowtie = UNIT;
+        bowtie.swap(2, 3);
+        assert!(!is_convex_quad(bowtie));
+        let mut flat = UNIT;
+        flat[2] = Vec2::new(0.5, 0.5);
+        assert!(!is_convex_quad(flat));
     }
 }

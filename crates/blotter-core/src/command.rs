@@ -2,7 +2,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::geom::Vec2;
+use crate::geom::{Vec2, is_convex_quad};
 use crate::mask::Mask;
 use crate::mesh::Mesh;
 use crate::model::{Project, Source, Surface, SurfaceId};
@@ -91,6 +91,8 @@ pub enum CommandError {
     NotAMovablePoint(usize),
     NoSuchMask(usize),
     NoSuchMaskPoint(usize),
+    /// The corner move would fold the surface (corners no longer convex).
+    WouldFold,
 }
 
 impl fmt::Display for CommandError {
@@ -102,6 +104,7 @@ impl fmt::Display for CommandError {
             Self::NotAMovablePoint(i) => write!(f, "mesh point {i} does not exist or is a corner"),
             Self::NoSuchMask(i) => write!(f, "no mask {i}"),
             Self::NoSuchMaskPoint(i) => write!(f, "no mask point {i}"),
+            Self::WouldFold => write!(f, "that corner position would fold the surface"),
         }
     }
 }
@@ -142,6 +145,13 @@ impl Command {
                     return Err(CommandError::NoSuchCorner(corner));
                 }
                 let s = project.surface_mut(id).ok_or(missing(id))?;
+                let mut corners = s.corners;
+                corners[corner] = pos;
+                // Folding is refused, but a surface that is already folded
+                // (from an old file) may be moved back out of it.
+                if !is_convex_quad(corners) && is_convex_quad(s.corners) {
+                    return Err(CommandError::WouldFold);
+                }
                 let old = std::mem::replace(&mut s.corners[corner], pos);
                 SetCorner {
                     id,
@@ -562,5 +572,32 @@ mod tests {
         };
         let json = serde_json::to_string(&cmd).unwrap();
         assert_eq!(serde_json::from_str::<Command>(&json).unwrap(), cmd);
+    }
+
+    #[test]
+    fn corners_cannot_fold() {
+        let mut p = Project::with_default_surface();
+        let id = p.surfaces[0].id;
+        let mut h = History::default();
+        // Dragging the bottom-right corner past the top-left one would fold it.
+        let fold = Command::SetCorner {
+            id,
+            corner: 2,
+            pos: Vec2::new(0.1, 0.1),
+        };
+        assert_eq!(h.apply(&mut p, fold), Err(CommandError::WouldFold));
+        let s = &p.surfaces[0];
+        let stop = s.constrain_corner(2, Vec2::new(0.1, 0.1));
+        assert_ne!(stop, s.corners[2]);
+        h.apply(
+            &mut p,
+            Command::SetCorner {
+                id,
+                corner: 2,
+                pos: stop,
+            },
+        )
+        .unwrap();
+        assert!(p.surfaces[0].homography().is_some());
     }
 }

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::geom::{Homography, Vec2};
+use crate::geom::{Homography, Vec2, is_convex_quad};
 use crate::mask::Mask;
 use crate::mesh::Mesh;
 
@@ -64,6 +64,34 @@ impl Surface {
     /// `None` if the corners are degenerate.
     pub fn homography(&self) -> Option<Homography> {
         Homography::unit_square_to_quad(self.corners)
+    }
+
+    /// Where a corner dragged towards `target` should go: `target` itself if
+    /// the corners stay convex, otherwise the last convex point on the way
+    /// there, so a drag stops at the fold instead of breaking the surface.
+    /// Corners that are already folded (an old file) move freely.
+    pub fn constrain_corner(&self, corner: usize, target: Vec2) -> Vec2 {
+        let with = |pos: Vec2| {
+            let mut c = self.corners;
+            c[corner] = pos;
+            is_convex_quad(c)
+        };
+        let Some(&from) = self.corners.get(corner) else {
+            return target;
+        };
+        if with(target) || !with(from) {
+            return target;
+        }
+        let (mut lo, mut hi) = (0.0_f32, 1.0_f32);
+        for _ in 0..24 {
+            let mid = (lo + hi) * 0.5;
+            if with(from.lerp(target, mid)) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        from.lerp(target, lo)
     }
 }
 

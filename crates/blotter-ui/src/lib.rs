@@ -369,6 +369,7 @@ impl Editor {
                     if r.dragged()
                         && let Some(pos) = r.interact_pointer_pos()
                         && let Some(local) = inverse.apply(from_screen(pos))
+                        && h.in_front(local)
                     {
                         let cmd = Command::SetMeshPoint {
                             id: s.id,
@@ -404,7 +405,7 @@ impl Editor {
                     let cmd = Command::SetCorner {
                         id: s.id,
                         corner,
-                        pos: from_screen(pos),
+                        pos: s.constrain_corner(corner, from_screen(pos)),
                     };
                     actions.push(gesture(&r, cmd));
                 }

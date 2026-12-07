@@ -12,7 +12,7 @@ mod mesh;
 mod model;
 
 pub use command::{Command, CommandError, History};
-pub use geom::{Homography, Vec2};
+pub use geom::{Homography, Vec2, is_convex_quad};
 pub use mask::{MAX_FEATHER, Mask, MaskMode};
 pub use mesh::{Interpolation, MAX_POINTS, Mesh};
 pub use model::{Project, Source, Surface, SurfaceId};
