@@ -19,6 +19,8 @@ pub enum ControlAction {
     Master,
     /// Sets a surface's opacity (a fader or knob).
     Opacity(SurfaceId),
+    /// Restarts every video together.
+    RestartVideos,
 }
 
 impl ControlAction {
@@ -42,6 +44,7 @@ impl ControlAction {
                 Some(s) => format!("Opacity: {}", s.name),
                 None => "Opacity (deleted surface)".to_owned(),
             },
+            Self::RestartVideos => "Restart videos".to_owned(),
         }
     }
 }

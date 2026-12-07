@@ -3,8 +3,8 @@
 
 use blotter_core::{
     BlendMode, ColorAdjust, Command, ControlAction, DEFAULT_OSC_PORT, Homography, Interpolation,
-    MAX_FEATHER, MAX_POINTS, Mask, MaskMode, Mesh, Project, SceneId, SceneSettings, Source,
-    Surface, SurfaceId, UNIT_SQUARE, Vec2,
+    MAX_FEATHER, MAX_POINTS, Mask, MaskMode, Mesh, Playback, Project, SceneId, SceneSettings,
+    Source, Surface, SurfaceId, UNIT_SQUARE, Vec2,
 };
 use egui::{Color32, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Sense, Stroke};
 
@@ -44,6 +44,8 @@ pub enum EditorAction {
     /// Bind the next MIDI control that moves to this action; `None` stops
     /// waiting.
     LearnMidi(Option<ControlAction>),
+    /// Restart every video from its start point, together.
+    RestartVideos,
 }
 
 /// The kinds of media file a surface can show.
@@ -697,6 +699,7 @@ impl Editor {
             ControlAction::PreviousScene,
             ControlAction::Blackout,
             ControlAction::Master,
+            ControlAction::RestartVideos,
         ];
         choices.extend(
             project
@@ -2041,13 +2044,22 @@ fn level_controls(ui: &mut egui::Ui, info: &EditorInfo, actions: &mut Vec<Editor
     } else {
         button
     };
-    if ui
-        .add(button)
-        .on_hover_text("Fade the output to black and back (B)")
-        .clicked()
-    {
-        actions.push(EditorAction::SetBlackout(!info.blackout));
-    }
+    ui.horizontal(|ui| {
+        if ui
+            .add(button)
+            .on_hover_text("Fade the output to black and back (B)")
+            .clicked()
+        {
+            actions.push(EditorAction::SetBlackout(!info.blackout));
+        }
+        if ui
+            .button("Restart videos")
+            .on_hover_text("Play every video from its start point, all in step (R)")
+            .clicked()
+        {
+            actions.push(EditorAction::RestartVideos);
+        }
+    });
 }
 
 /// Fade time, and the automatic cycle.
@@ -2132,7 +2144,7 @@ fn source_picker(
         Source::TestPattern => "Test pattern".to_owned(),
         Source::Grid => "Grid".to_owned(),
         Source::Solid { .. } => "Solid colour".to_owned(),
-        Source::Image { path } | Source::Video { path } => path.file_name().map_or_else(
+        Source::Image { path } | Source::Video { path, .. } => path.file_name().map_or_else(
             || path.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
         ),
@@ -2188,7 +2200,7 @@ fn source_picker(
                 }
             }
         });
-    if let Source::Image { path } | Source::Video { path } = current {
+    if let Source::Image { path } | Source::Video { path, .. } = current {
         combo.response.on_hover_text(path.display().to_string());
     }
     if let Some(source) = chosen.filter(|s| s != current) {
@@ -2208,14 +2220,107 @@ fn source_picker(
         Source::Image { .. } if ui.button("Choose another image…").clicked() => {
             actions.push(EditorAction::ChooseFile(id, MediaKind::Image));
         }
-        Source::Video { .. } if ui.button("Choose another video…").clicked() => {
-            actions.push(EditorAction::ChooseFile(id, MediaKind::Video));
+        Source::Video { path, playback } => {
+            if ui.button("Choose another video…").clicked() {
+                actions.push(EditorAction::ChooseFile(id, MediaKind::Video));
+            }
+            playback_controls(ui, id, path, playback, actions);
         }
         _ => {}
     }
     if let Some(problem) = (info.source_problem)(current) {
         ui.colored_label(ui.visuals().warn_fg_color, problem);
     }
+}
+
+/// Speed, start and end points, and looping of a video.
+fn playback_controls(
+    ui: &mut egui::Ui,
+    id: SurfaceId,
+    path: &std::path::Path,
+    current: &Playback,
+    actions: &mut Vec<EditorAction>,
+) {
+    let set = |playback: Playback| Command::SetSource {
+        id,
+        source: Source::Video {
+            path: path.to_owned(),
+            playback: playback.clamped(),
+        },
+    };
+    let title = if current.is_default() {
+        "Playback"
+    } else {
+        "Playback (changed)"
+    };
+    egui::CollapsingHeader::new(title)
+        .id_salt(("playback", id))
+        .show(ui, |ui| {
+            ui.spacing_mut().slider_width = 90.0;
+            let mut p = *current;
+            let mut changed = None;
+            let r = ui.add(
+                egui::Slider::new(&mut p.speed, Playback::SPEED)
+                    .text("Speed")
+                    .logarithmic(true)
+                    .max_decimals(2),
+            );
+            if r.changed() {
+                changed = Some(r);
+            }
+            ui.horizontal(|ui| {
+                let r = ui.add(
+                    egui::DragValue::new(&mut p.start)
+                        .range(0.0..=86_400.0)
+                        .speed(0.05)
+                        .max_decimals(2)
+                        .suffix(" s"),
+                );
+                if r.changed() {
+                    changed = Some(r);
+                }
+                ui.label("Start");
+            });
+            ui.horizontal(|ui| {
+                let mut has_end = p.end.is_some();
+                if ui.checkbox(&mut has_end, "End at").changed() {
+                    let mut q = p;
+                    q.end = has_end.then_some(p.start + 10.0);
+                    actions.push(EditorAction::Apply(set(q)));
+                }
+                if let Some(end) = &mut p.end {
+                    let r = ui.add(
+                        egui::DragValue::new(end)
+                            .range(0.0..=86_400.0)
+                            .speed(0.05)
+                            .max_decimals(2)
+                            .suffix(" s"),
+                    );
+                    if r.changed() {
+                        changed = Some(r);
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                let mut looping = p.looping;
+                ui.selectable_value(&mut looping, true, "Loop");
+                ui.selectable_value(&mut looping, false, "Play once")
+                    .on_hover_text(
+                        "Play to the end, then hold the last frame. Restart videos plays it again.",
+                    );
+                if looping != p.looping {
+                    let mut q = p;
+                    q.looping = looping;
+                    actions.push(EditorAction::Apply(set(q)));
+                }
+            });
+            if !current.is_default() && ui.button("Reset").clicked() {
+                actions.push(EditorAction::Apply(set(Playback::default())));
+            }
+            if let Some(r) = changed {
+                actions.push(gesture(&r, set(p)));
+            }
+        });
 }
 
 /// The largest rectangle with the given aspect ratio centred in `outer`.
@@ -2270,8 +2375,8 @@ fn file_bar(ui: &mut egui::Ui, info: &EditorInfo, requests: &mut Vec<EditorActio
 }
 
 /// Scene keys, outside text fields: 1 to 9 recall the first nine scenes,
-/// Page Down and Page Up change to the next or previous one, and B toggles
-/// the blackout.
+/// Page Down and Page Up change to the next or previous one, B toggles
+/// the blackout and R restarts the videos together.
 fn scene_keys(
     ctx: &egui::Context,
     project: &Project,
@@ -2317,6 +2422,8 @@ fn scene_keys(
                 actions.push(EditorAction::StepScene(-1));
             } else if *key == Key::B && !modifiers.shift {
                 actions.push(EditorAction::SetBlackout(!info.blackout));
+            } else if *key == Key::R && !modifiers.shift {
+                actions.push(EditorAction::RestartVideos);
             }
         }
     });

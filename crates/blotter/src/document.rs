@@ -125,7 +125,14 @@ impl Running {
             Dialog::Media(id, kind) => {
                 let source = match kind {
                     MediaKind::Image => Source::Image { path },
-                    MediaKind::Video => Source::Video { path },
+                    MediaKind::Video => Source::Video {
+                        path,
+                        // Keep the playback settings when changing file.
+                        playback: match self.project.surface(id).map(|s| &s.source) {
+                            Some(Source::Video { playback, .. }) => *playback,
+                            _ => Default::default(),
+                        },
+                    },
                 };
                 let rest = self.apply(vec![EditorAction::Apply(Command::SetSource { id, source })]);
                 debug_assert!(rest.is_empty());

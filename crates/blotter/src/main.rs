@@ -16,7 +16,7 @@ use blotter_core::{
     Command, ControlAction, History, MidiBinding, MidiInput, Project, SceneId, Source, Surface,
     SurfaceId, file, file_candidates,
 };
-use blotter_input::{InputKey, Inputs, WantedFiles};
+use blotter_input::{InputKey, Inputs, PlaybackSettings, WantedFiles, WantedVideos};
 use blotter_render::{FrameRef, Outline, Renderer, View, Viewport, source_key};
 use blotter_ui::{Editor, EditorAction, EditorInfo, SourceChoice};
 use glow::HasContext;
@@ -158,7 +158,7 @@ struct Running {
     /// PipeWire node names the inputs were last asked to stream.
     wanted: BTreeSet<String>,
     wanted_images: WantedFiles,
-    wanted_videos: WantedFiles,
+    wanted_videos: WantedVideos,
     frames_drawn: u64,
     video_frames: u64,
     next_repaint: Option<Instant>,
@@ -309,7 +309,7 @@ impl App {
             monitors,
             wanted: BTreeSet::new(),
             wanted_images: WantedFiles::new(),
-            wanted_videos: WantedFiles::new(),
+            wanted_videos: WantedVideos::new(),
             frames_drawn: 0,
             video_frames: 0,
             next_repaint: None,
@@ -677,6 +677,7 @@ impl Running {
             ControlAction::Opacity(id) => {
                 self.live_edit(Command::SetOpacity { id, opacity: level })
             }
+            ControlAction::RestartVideos => self.inputs.restart_videos(),
         }
     }
 
@@ -709,6 +710,7 @@ impl Running {
                     self.live_edit(Command::SetOpacity { id, opacity });
                 }
             }
+            OscCommand::RestartVideos => self.inputs.restart_videos(),
             OscCommand::Visible(surface, visible) => {
                 if let Some(id) = self.find_surface(&surface) {
                     let rest = self.apply(vec![EditorAction::Apply(Command::SetVisible {
@@ -754,14 +756,27 @@ impl Running {
         }
 
         let project_dir = self.project_path.as_deref().and_then(Path::parent);
-        let (mut images, mut videos) = (WantedFiles::new(), WantedFiles::new());
+        let (mut images, mut videos) = (WantedFiles::new(), WantedVideos::new());
         for s in self.shown_surfaces() {
-            let (wanted, path) = match &s.source {
-                Source::Image { path } => (&mut images, path),
-                Source::Video { path } => (&mut videos, path),
-                _ => continue,
-            };
-            wanted.insert(path.clone(), file_candidates(path, project_dir));
+            match &s.source {
+                Source::Image { path } => {
+                    images.insert(path.clone(), file_candidates(path, project_dir));
+                }
+                // A file on several surfaces plays once, as the first says.
+                Source::Video { path, playback } => {
+                    let p = playback.clamped();
+                    let settings = PlaybackSettings {
+                        speed: f64::from(p.speed),
+                        start: f64::from(p.start),
+                        end: p.end.map(f64::from),
+                        looping: p.looping,
+                    };
+                    videos
+                        .entry(path.clone())
+                        .or_insert_with(|| (file_candidates(path, project_dir), settings));
+                }
+                _ => {}
+            }
         }
         if images != self.wanted_images {
             self.inputs.set_images_wanted(images.clone());
@@ -781,7 +796,10 @@ impl Running {
             let source = match input {
                 InputKey::PipeWire(node) => Source::PipeWire { node },
                 InputKey::Image(path) => Source::Image { path },
-                InputKey::Video(path) => Source::Video { path },
+                InputKey::Video(path) => Source::Video {
+                    path,
+                    playback: Default::default(),
+                },
             };
             let Some(key) = source_key(&source) else {
                 continue;
@@ -849,6 +867,10 @@ impl Running {
                     self.learning = action;
                     Ok(())
                 }
+                EditorAction::RestartVideos => {
+                    self.inputs.restart_videos();
+                    Ok(())
+                }
                 file_action => {
                     self.file_action(file_action);
                     Ok(())
@@ -904,7 +926,7 @@ impl Running {
             notice: self.notice.as_deref(),
             source_problem: &|source| match source {
                 Source::Image { path } => self.inputs.error(&InputKey::Image(path.clone())),
-                Source::Video { path } => self.inputs.error(&InputKey::Video(path.clone())),
+                Source::Video { path, .. } => self.inputs.error(&InputKey::Video(path.clone())),
                 _ => None,
             },
             source_size: &|source| {
@@ -1042,14 +1064,14 @@ impl Running {
             .wanted_images
             .keys()
             .map(|path| Source::Image { path: path.clone() });
-        let videos = self
-            .wanted_videos
-            .keys()
-            .map(|path| Source::Video { path: path.clone() });
+        let videos = self.wanted_videos.keys().map(|path| Source::Video {
+            path: path.clone(),
+            playback: Default::default(),
+        });
         images.chain(videos).all(|source| {
             let input = match &source {
                 Source::Image { path } => InputKey::Image(path.clone()),
-                Source::Video { path } => InputKey::Video(path.clone()),
+                Source::Video { path, .. } => InputKey::Video(path.clone()),
                 _ => return true,
             };
             source_key(&source).is_some_and(|k| self.renderer.has_source(&k))

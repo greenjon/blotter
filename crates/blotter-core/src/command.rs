@@ -501,10 +501,11 @@ impl Command {
             Command::SetColor { id, .. } => Some((9, id.0, 0)),
             Command::SetCorners { id, .. } => Some((10, id.0, 0)),
             Command::SetGroupCorners { .. } => Some((14, 0, 0)),
-            // Dragging through colours in a picker is one step.
+            // Dragging through colours in a picker, or a playback setting,
+            // is one step.
             Command::SetSource {
                 id,
-                source: Source::Solid { .. },
+                source: Source::Solid { .. } | Source::Video { .. },
             } => Some((8, id.0, 0)),
             Command::SetMeshPoint { id, index, .. } => Some((2, id.0, index)),
             Command::SetMesh { id, .. } => Some((3, id.0, 0)),

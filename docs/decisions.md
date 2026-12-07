@@ -314,6 +314,25 @@ blotter         the binary: windows, event loop, mode selection
   README. Fader moves from MIDI or OSC merge into one undo step, like a
   drag. Nothing is sent back yet (no feedback to control surfaces).
 
+### Playback controls
+
+- Speed (0.1–4×), start and end points and loop / play once are stored
+  with the video source, so scenes can switch between differently
+  played versions of a file. They are GStreamer seek parameters: a change
+  applies to the running player without reopening the file, and a speed
+  change carries on from the current position. Loops stay segment seeks,
+  so they remain gapless. Play once holds the last frame.
+- Two surfaces showing the same file share one player; the first one's
+  playback settings win. Different settings need a copy of the file.
+- "Restart videos" (R, MIDI, `/blotter/video/restart`) starts every video
+  from its start point on the same frame: all players share one clock;
+  they are paused at their start, prerolled (up to 3 s), then given one
+  base time 100 ms ahead. Videos of different lengths drift apart again
+  as they loop; restarting brings them back.
+- Video only: audio is not decoded (the show runs its own sound).
+- The video thread is joined on exit: GStreamer threads still seeking
+  while the process exits crashed it.
+
 ## Video input
 
 ### PipeWire (implemented)

@@ -20,6 +20,33 @@ pub use images::MAX_SIZE as MAX_IMAGE_SIZE;
 /// For each file a project uses (keyed by the path stored in the project),
 /// the places to look for it, in order.
 pub type WantedFiles = std::collections::BTreeMap<PathBuf, Vec<PathBuf>>;
+
+/// How a video file plays.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlaybackSettings {
+    /// 1 is normal speed.
+    pub speed: f64,
+    /// Seconds.
+    pub start: f64,
+    /// Seconds; `None` is the end of the file.
+    pub end: Option<f64>,
+    /// Loop, or play once and hold the last frame.
+    pub looping: bool,
+}
+
+impl Default for PlaybackSettings {
+    fn default() -> Self {
+        Self {
+            speed: 1.0,
+            start: 0.0,
+            end: None,
+            looping: true,
+        }
+    }
+}
+
+/// Video files to play: like [`WantedFiles`], with how each plays.
+pub type WantedVideos = std::collections::BTreeMap<PathBuf, (Vec<PathBuf>, PlaybackSettings)>;
 use std::sync::{Arc, Mutex};
 
 /// Byte order of a 4-byte-per-pixel frame.
@@ -180,10 +207,15 @@ impl Inputs {
         self.images.set_wanted(wanted);
     }
 
-    /// Sets which video files to play, each looping from its start. Players
-    /// for other files are stopped.
-    pub fn set_videos_wanted(&self, wanted: WantedFiles) {
+    /// Sets which video files to play, and how. Players for other files are
+    /// stopped; changed settings apply to a running player at once.
+    pub fn set_videos_wanted(&self, wanted: WantedVideos) {
         self.videos.set_wanted(wanted);
+    }
+
+    /// Restarts every video from its start point, all together.
+    pub fn restart_videos(&self) {
+        self.videos.restart();
     }
 
     /// Why a file source has no picture (missing, unreadable, unsupported).

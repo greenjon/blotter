@@ -57,7 +57,8 @@ including the smoke-test options CI uses. In the output window, Esc closes it.
 ## Show control
 
 In the editor (outside text fields): 1 to 9 recall the first nine scenes,
-Page Down / Page Up step through them, and B toggles the blackout. MIDI
+Page Down / Page Up step through them, B toggles the blackout, and R
+restarts every video from its start point, all in step. MIDI
 controllers are bound with "Learn" under Remote control.
 
 OSC is off until "OSC on UDP port" is ticked (port 9000 by default).
@@ -73,6 +74,7 @@ names match case-insensitively.
 | `/blotter/fade` | seconds | fade time for scene changes |
 | `/blotter/surface/<number or name>/opacity` | 0..1 | |
 | `/blotter/surface/<number or name>/visible` | 1 or 0 | |
+| `/blotter/video/restart` | | restart every video together |
 
 ## Layout
 

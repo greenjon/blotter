@@ -11,6 +11,7 @@
 //! | `/blotter/fade` | seconds | fade time for scene changes |
 //! | `/blotter/surface/<number or name>/opacity` | 0..1 | |
 //! | `/blotter/surface/<number or name>/visible` | 1 / 0 | |
+//! | `/blotter/video/restart` | | restart every video together |
 
 use std::net::UdpSocket;
 use std::sync::Arc;
@@ -36,6 +37,7 @@ pub enum OscCommand {
     Fade(f32),
     Opacity(Ref, f32),
     Visible(Ref, bool),
+    RestartVideos,
 }
 
 /// A running OSC listener. Dropping it stops it.
@@ -145,6 +147,7 @@ pub fn parse(msg: &OscMessage) -> Option<OscCommand> {
         ["blotter", "surface", surface, "visible"] => {
             OscCommand::Visible(reference(surface), value? >= 0.5)
         }
+        ["blotter", "video", "restart"] if pressed => OscCommand::RestartVideos,
         _ => return None,
     })
 }
@@ -200,6 +203,10 @@ mod tests {
         assert_eq!(
             parse(&msg("/blotter/surface/2/visible", vec![OscType::Int(0)])),
             Some(OscCommand::Visible(Ref::Number(2), false))
+        );
+        assert_eq!(
+            parse(&msg("/blotter/video/restart", vec![])),
+            Some(OscCommand::RestartVideos)
         );
         assert_eq!(parse(&msg("/other/thing", vec![])), None);
         assert_eq!(parse(&msg("/blotter/master", vec![])), None);

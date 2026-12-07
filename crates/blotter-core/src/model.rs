@@ -26,10 +26,68 @@ pub enum Source {
     Solid { color: [u8; 3] },
     /// A still image file (PNG, JPEG, WebP or BMP).
     Image { path: PathBuf },
-    /// A video file, looping. Formats depend on the installed GStreamer
-    /// plugins (H.264 and HEVC MP4/MOV, VP8/VP9 WebM, ...).
-    Video { path: PathBuf },
+    /// A video file. Formats depend on the installed GStreamer plugins
+    /// (H.264 and HEVC MP4/MOV, VP8/VP9 WebM, ...).
+    Video {
+        path: PathBuf,
+        #[serde(default, skip_serializing_if = "Playback::is_default")]
+        playback: Playback,
+    },
     // Planned: Syphon, Spout, Ndi.
+}
+
+/// How a video file plays.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Playback {
+    /// 1 is normal speed.
+    pub speed: f32,
+    /// Where playback starts (and loops back to), in seconds.
+    pub start: f32,
+    /// Where it ends, in seconds; `None` plays to the end of the file.
+    pub end: Option<f32>,
+    /// Loop, or play once and hold the last frame.
+    pub looping: bool,
+}
+
+impl Default for Playback {
+    fn default() -> Self {
+        Self {
+            speed: 1.0,
+            start: 0.0,
+            end: None,
+            looping: true,
+        }
+    }
+}
+
+impl Playback {
+    pub const SPEED: std::ops::RangeInclusive<f32> = 0.1..=4.0;
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Every value in range; an end before the start is dropped.
+    pub fn clamped(self) -> Self {
+        let speed = if self.speed.is_finite() {
+            self.speed.clamp(*Self::SPEED.start(), *Self::SPEED.end())
+        } else {
+            1.0
+        };
+        let start = if self.start.is_finite() {
+            self.start.max(0.0)
+        } else {
+            0.0
+        };
+        let end = self.end.filter(|e| e.is_finite() && *e > start);
+        Self {
+            speed,
+            start,
+            end,
+            looping: self.looping,
+        }
+    }
 }
 
 /// Where to look for a file a project refers to, in order: the path as

@@ -99,7 +99,8 @@ pub fn source_key(source: &Source) -> Option<String> {
         Source::TestPattern | Source::Grid | Source::Solid { .. } => None,
         Source::PipeWire { node } => Some(format!("pipewire:{node}")),
         Source::Image { path } => Some(format!("image:{}", path.display())),
-        Source::Video { path } => Some(format!("video:{}", path.display())),
+        // One player per file, whatever its playback settings.
+        Source::Video { path, .. } => Some(format!("video:{}", path.display())),
     }
 }
 
