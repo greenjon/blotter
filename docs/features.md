@@ -38,10 +38,11 @@ and camera-based auto-calibration.
 5. ✅ **Layers.** Order, opacity, blend modes (normal, add, multiply, screen),
    hide, solo and lock. Lock protects the mapping (corners, mesh, masks,
    input region); source, opacity and blend stay adjustable live.
-6. **Built-in sources.** Solid colour, image, looping video file, and the
-   test pattern. ✅ Solid colour and images (PNG, JPEG, WebP, BMP; reloaded
-   when the file changes, found next to the project file if moved). Video
-   files: not yet.
+6. ✅ **Built-in sources.** Solid colour, image, looping video file, and the
+   test pattern. Images (PNG, JPEG, WebP, BMP) reload when the file
+   changes. Media files are found next to the project file if it moved.
+   Video files loop seamlessly, through GStreamer (not yet on Windows).
+   A fast HAP decoder is planned for VJ-style content.
 7. **Colour per surface.** Brightness, contrast, saturation, gamma and tint.
 8. **Editing aids.** Snapping, arrow-key nudging with a fine mode, editor
    zoom/pan, outlines and a selection highlight on the projector while

@@ -9,6 +9,7 @@
 //! target that has disappeared, would let the session manager link it to the
 //! default video source, which is usually a camera.
 
+use crate::pack_rows;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
@@ -316,19 +317,6 @@ fn open_stream(
         &mut params,
     )?;
     Ok((stream, listener))
-}
-
-/// Copies `height` rows of `row_bytes` from a buffer with `stride` bytes per row.
-/// Returns `None` if the buffer is too small.
-fn pack_rows(src: &[u8], row_bytes: usize, stride: usize, height: usize) -> Option<Vec<u8>> {
-    if height == 0 || stride < row_bytes || src.len() < stride * (height - 1) + row_bytes {
-        return None;
-    }
-    let mut out = Vec::with_capacity(row_bytes * height);
-    for row in 0..height {
-        out.extend_from_slice(&src[row * stride..row * stride + row_bytes]);
-    }
-    Some(out)
 }
 
 /// The formats we accept: 8-bit RGB(A) in either byte order, any size and rate.

@@ -18,9 +18,17 @@ Install Rust with [rustup](https://rustup.rs), then:
 cargo run -p blotter
 ```
 
-On Linux you also need the PipeWire development headers and libclang:
-`sudo dnf install pipewire-devel clang-devel` on Fedora, or
-`sudo apt install libpipewire-0.3-dev libclang-dev` on Debian/Ubuntu.
+On Linux you also need the PipeWire and GStreamer development headers and
+libclang:
+
+- Fedora: `sudo dnf install pipewire-devel gstreamer1-devel gstreamer1-plugins-base-devel clang-devel`
+- Debian/Ubuntu: `sudo apt install libpipewire-0.3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libclang-dev`
+
+On macOS, `brew install gstreamer pkgconf`. GStreamer plays video files;
+which formats work depends on its installed plugins (for H.264 and HEVC,
+`gstreamer1-plugin-libav` on Fedora or `gstreamer1.0-libav` on
+Debian/Ubuntu). To build without video files, and without GStreamer, use
+`cargo run -p blotter --no-default-features`. Windows builds do that for now.
 
 To try a live input without a camera, publish GStreamer test bars:
 

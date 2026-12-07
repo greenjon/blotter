@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use blotter_core::{Command, History, Project, Source, file};
-use blotter_ui::EditorAction;
+use blotter_ui::{EditorAction, MediaKind};
 
 use crate::session::SessionState;
 use crate::{Dialog, Running, UserEvent};
@@ -16,6 +16,11 @@ const AUTOSAVE_DELAY: Duration = Duration::from_secs(1);
 
 /// Image types the image source can read.
 const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp"];
+/// Common video containers. What plays depends on the installed GStreamer
+/// plugins; "All files" in the dialog covers the rest.
+const VIDEO_EXTENSIONS: &[&str] = &[
+    "mp4", "m4v", "mov", "mkv", "webm", "avi", "mpg", "mpeg", "ts", "ogv",
+];
 
 impl Running {
     /// Records that the project or the session state changed.
@@ -51,7 +56,7 @@ impl Running {
                 None => self.start_dialog(Dialog::SaveAs),
             },
             EditorAction::SaveAs => self.start_dialog(Dialog::SaveAs),
-            EditorAction::ChooseImage(id) => self.start_dialog(Dialog::Image(id)),
+            EditorAction::ChooseFile(id, kind) => self.start_dialog(Dialog::Media(id, kind)),
             _ => {}
         }
     }
@@ -73,7 +78,10 @@ impl Running {
         self.dialog_open = true;
         let mut dialog = rfd::FileDialog::new();
         dialog = match kind {
-            Dialog::Image(_) => dialog.add_filter("Images", IMAGE_EXTENSIONS),
+            Dialog::Media(_, MediaKind::Image) => dialog.add_filter("Images", IMAGE_EXTENSIONS),
+            Dialog::Media(_, MediaKind::Video) => dialog
+                .add_filter("Videos", VIDEO_EXTENSIONS)
+                .add_filter("All files", &["*"]),
             _ => dialog.add_filter("Blotter project", &[file::EXTENSION]),
         };
         if let Some(dir) = self.project_path.as_deref().and_then(Path::parent) {
@@ -84,7 +92,8 @@ impl Running {
         let run = move || {
             let path = match kind {
                 Dialog::Open => dialog.set_title("Open project").pick_file(),
-                Dialog::Image(_) => dialog.set_title("Choose image").pick_file(),
+                Dialog::Media(_, MediaKind::Image) => dialog.set_title("Choose image").pick_file(),
+                Dialog::Media(_, MediaKind::Video) => dialog.set_title("Choose video").pick_file(),
                 Dialog::SaveAs => dialog
                     .set_title("Save project as")
                     .set_file_name(file_name)
@@ -113,8 +122,11 @@ impl Running {
                 }
                 Err(e) => self.notify(format!("Could not open {}: {e}", path.display())),
             },
-            Dialog::Image(id) => {
-                let source = Source::Image { path };
+            Dialog::Media(id, kind) => {
+                let source = match kind {
+                    MediaKind::Image => Source::Image { path },
+                    MediaKind::Video => Source::Video { path },
+                };
                 let rest = self.apply(vec![EditorAction::Apply(Command::SetSource { id, source })]);
                 debug_assert!(rest.is_empty());
             }

@@ -168,6 +168,26 @@ blotter         the binary: windows, event loop, mode selection
 - Paths are stored as chosen. To find them on another machine Blotter also
   looks next to the project file, by relative path and then by file name.
   So a show folder with its media can be copied anywhere.
+- **Video files** play through GStreamer (`playbin`, audio off, into an
+  appsink delivering RGBA-family frames in real time). Chosen over FFmpeg
+  bindings for its hardware decoders on every platform (V4L2 on the Pi,
+  VA-API, VideoToolbox, D3D11) and its built-in clock, seeking and rate
+  control, which the playback controls of milestone 2 need. The cost is
+  shipping the GStreamer runtime on macOS and Windows.
+- Loops are seamless: after preroll the player switches to segment seeks,
+  so the demuxer announces the end early and the next pass is queued
+  before the last frame plays. Files that refuse segment seeks fall back to
+  restarting at end of stream.
+- Decoded YUV is converted to RGBA on the CPU (`videoconvert`, one thread
+  per core) and copied like other frames. Converting in the shader, then
+  zero-copy DMA-BUF import, are the planned speed-ups, important for the
+  Pi.
+- Video is a cargo feature (`video`, on by default), so Blotter still
+  builds where GStreamer is not installed. Windows CI builds without it
+  until the GStreamer runtime is set up there.
+- Planned: a pure-Rust HAP decoder that uploads DXT frames directly
+  (`EXT_texture_compression_s3tc`), for the VJ format with almost no CPU
+  cost.
 
 ### Colour
 

@@ -19,7 +19,8 @@ jobs:
           - { name: Linux x86_64, os: ubuntu-24.04 }
           - { name: Linux arm64, os: ubuntu-24.04-arm }
           - { name: macOS arm64, os: macos-latest }
-          - { name: Windows x86_64, os: windows-latest }
+          # No GStreamer on the Windows runner yet: build without video files.
+          - { name: Windows x86_64, os: windows-latest, features: --no-default-features }
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -34,17 +35,25 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             xvfb libgl1-mesa-dri libegl1 libgles2 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 \
             libpipewire-0.3-dev libclang-dev clang \
-            pipewire wireplumber dbus gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-pipewire
+            pipewire wireplumber dbus gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-pipewire \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-libav
+
+      - name: Install macOS packages
+        if: runner.os == 'macOS'
+        run: brew install gstreamer pkgconf
 
       - name: Format
         if: matrix.os == 'ubuntu-24.04'
         run: cargo fmt --all --check
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked ${{ matrix.features }} -- -D warnings
+      - name: Clippy (without video)
+        if: matrix.os == 'ubuntu-24.04'
+        run: cargo clippy --workspace --all-targets --locked --no-default-features -- -D warnings
       - name: Test
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked ${{ matrix.features }}
       - name: Build
-        run: cargo build --workspace --locked
+        run: cargo build --workspace --locked ${{ matrix.features }}
 
       # Smoke tests open a real window, draw a few frames with the test
       # pattern, and check the preview actually rendered.
@@ -72,6 +81,10 @@ jobs:
             target/debug/blotter --smoke-frames 5 --gles --project ci/layers-test.blotter --dump-frame frames/layers-gles.png
           xvfb-run -a -s "-screen 0 1280x1024x24" \
             target/debug/blotter --smoke-frames 5 --project ci/images-test.blotter --dump-frame frames/images.png
+          xvfb-run -a -s "-screen 0 1280x1024x24" \
+            target/debug/blotter --smoke-frames 5 --project ci/video-test.blotter --dump-frame frames/video.png
+          xvfb-run -a -s "-screen 0 1280x1024x24" \
+            target/debug/blotter --smoke-frames 5 --gles --project ci/video-test.blotter --dump-frame frames/video-gles.png
 
       - name: Smoke test (Linux, PipeWire input)
         if: runner.os == 'Linux'
@@ -93,6 +106,7 @@ jobs:
           target/debug/blotter --smoke-frames 5 --project ci/input-test.blotter --dump-frame frames/input.png
           target/debug/blotter --smoke-frames 5 --project ci/layers-test.blotter --dump-frame frames/layers.png
           target/debug/blotter --smoke-frames 5 --project ci/images-test.blotter --dump-frame frames/images.png
+          target/debug/blotter --smoke-frames 5 --project ci/video-test.blotter --dump-frame frames/video.png
 
       - name: Upload rendered frames
         if: always() && runner.os != 'Windows'

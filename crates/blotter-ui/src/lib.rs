@@ -25,8 +25,15 @@ pub enum EditorAction {
     Open,
     Save,
     SaveAs,
-    /// Ask for an image file to show on this surface.
-    ChooseImage(SurfaceId),
+    /// Ask for a media file to show on this surface.
+    ChooseFile(SurfaceId, MediaKind),
+}
+
+/// The kinds of media file a surface can show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaKind {
+    Image,
+    Video,
 }
 
 /// A selectable live video source.
@@ -1031,7 +1038,7 @@ fn source_picker(
     let label = match current {
         Source::TestPattern => "Test pattern".to_owned(),
         Source::Solid { .. } => "Solid colour".to_owned(),
-        Source::Image { path } => path.file_name().map_or_else(
+        Source::Image { path } | Source::Video { path } => path.file_name().map_or_else(
             || path.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
         ),
@@ -1058,7 +1065,11 @@ fn source_picker(
             }
             let image = matches!(current, Source::Image { .. });
             if ui.selectable_label(image, "Image file…").clicked() {
-                actions.push(EditorAction::ChooseImage(id));
+                actions.push(EditorAction::ChooseFile(id, MediaKind::Image));
+            }
+            let video = matches!(current, Source::Video { .. });
+            if ui.selectable_label(video, "Video file…").clicked() {
+                actions.push(EditorAction::ChooseFile(id, MediaKind::Video));
             }
             if !pipewire.is_empty() {
                 ui.separator();
@@ -1076,7 +1087,7 @@ fn source_picker(
                 }
             }
         });
-    if let Source::Image { path } = current {
+    if let Source::Image { path } | Source::Video { path } = current {
         combo.response.on_hover_text(path.display().to_string());
     }
     if let Some(source) = chosen.filter(|s| s != current) {
@@ -1094,7 +1105,10 @@ fn source_picker(
             });
         }
         Source::Image { .. } if ui.button("Choose another image…").clicked() => {
-            actions.push(EditorAction::ChooseImage(id));
+            actions.push(EditorAction::ChooseFile(id, MediaKind::Image));
+        }
+        Source::Video { .. } if ui.button("Choose another video…").clicked() => {
+            actions.push(EditorAction::ChooseFile(id, MediaKind::Video));
         }
         _ => {}
     }

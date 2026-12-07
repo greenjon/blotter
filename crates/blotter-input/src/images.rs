@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime};
 
-use crate::{InputKey, PixelFormat, Shared, VideoFrame};
+use crate::{InputKey, PixelFormat, Shared, VideoFrame, WantedFiles as Wanted};
 
 /// Larger images are scaled down to fit. Every GLES 3.0 GPU Blotter targets,
 /// including the Raspberry Pi 4, supports textures this size.
@@ -16,10 +16,6 @@ pub const MAX_SIZE: u32 = 4096;
 
 /// How often wanted images are checked for changes on disk.
 const POLL: Duration = Duration::from_secs(2);
-
-/// For each image a project uses (keyed by the path stored in the project),
-/// the places to look for it, in order.
-pub type Wanted = BTreeMap<PathBuf, Vec<PathBuf>>;
 
 pub(crate) struct Loader {
     tx: mpsc::Sender<Wanted>,
@@ -63,16 +59,17 @@ fn run(shared: &Shared, rx: &mpsc::Receiver<Wanted>) {
             wanted = w;
         }
         loaded.retain(|key, _| wanted.contains_key(key));
-        shared
-            .lock()
-            .image_errors
-            .retain(|key, _| wanted.contains_key(key));
+        shared.lock().errors.retain(|key, _| match key {
+            InputKey::Image(path) => wanted.contains_key(path),
+            _ => true,
+        });
 
         for (key, candidates) in &wanted {
+            let input = InputKey::Image(key.clone());
             let Some(path) = candidates.iter().find(|p| p.is_file()) else {
                 loaded.remove(key);
                 let error = format!("not found: {}", key.display());
-                shared.set_image_error(key, Some(error));
+                shared.set_error(&input, Some(error));
                 continue;
             };
             let current = Loaded {
@@ -85,12 +82,12 @@ fn run(shared: &Shared, rx: &mpsc::Receiver<Wanted>) {
             match decode(path) {
                 Ok(frame) => {
                     log::info!("loaded image {}", path.display());
-                    shared.set_image_error(key, None);
-                    shared.publish_frame(InputKey::Image(key.clone()), frame);
+                    shared.set_error(&input, None);
+                    shared.publish_frame(input, frame);
                 }
                 Err(e) => {
                     log::warn!("could not load image {}: {e}", path.display());
-                    shared.set_image_error(key, Some(e));
+                    shared.set_error(&input, Some(e));
                 }
             }
             // Also after a failure, so a broken file is retried only when it changes.

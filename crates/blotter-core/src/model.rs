@@ -21,7 +21,10 @@ pub enum Source {
     Solid { color: [u8; 3] },
     /// A still image file (PNG, JPEG, WebP or BMP).
     Image { path: PathBuf },
-    // Planned: Syphon, Spout, Ndi, VideoFile.
+    /// A video file, looping. Formats depend on the installed GStreamer
+    /// plugins (H.264 and HEVC MP4/MOV, VP8/VP9 WebM, ...).
+    Video { path: PathBuf },
+    // Planned: Syphon, Spout, Ndi.
 }
 
 /// Where to look for a file a project refers to, in order: the path as

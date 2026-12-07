@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use blotter_core::{History, Project, Source, SurfaceId, file, file_candidates};
-use blotter_input::{InputKey, Inputs, WantedImages};
+use blotter_input::{InputKey, Inputs, WantedFiles};
 use blotter_render::{FrameRef, Renderer, Viewport, source_key};
 use blotter_ui::{Editor, EditorAction, EditorInfo, SourceChoice};
 use glow::HasContext;
@@ -74,8 +74,8 @@ enum UserEvent {
 enum Dialog {
     Open,
     SaveAs,
-    /// Choose an image file for this surface.
-    Image(SurfaceId),
+    /// Choose a media file for this surface.
+    Media(SurfaceId, blotter_ui::MediaKind),
 }
 
 struct App {
@@ -109,7 +109,8 @@ struct Running {
     monitors: Vec<MonitorHandle>,
     /// PipeWire node names the inputs were last asked to stream.
     wanted: BTreeSet<String>,
-    wanted_images: WantedImages,
+    wanted_images: WantedFiles,
+    wanted_videos: WantedFiles,
     frames_drawn: u64,
     video_frames: u64,
     next_repaint: Option<Instant>,
@@ -226,7 +227,8 @@ impl App {
             status,
             monitors,
             wanted: BTreeSet::new(),
-            wanted_images: WantedImages::new(),
+            wanted_images: WantedFiles::new(),
+            wanted_videos: WantedFiles::new(),
             frames_drawn: 0,
             video_frames: 0,
             next_repaint: None,
@@ -253,7 +255,9 @@ impl App {
             log::info!("smoke test passed after {frames} frames ({video} video frames)");
         } else {
             self.exit_code = 1;
-            log::error!("smoke test failed: preview centre pixel is dark");
+            log::error!(
+                "smoke test failed: preview centre pixel is dark after {frames} frames ({video} video frames)"
+            );
         }
         event_loop.exit();
     }
@@ -458,18 +462,22 @@ impl Running {
         }
 
         let project_dir = self.project_path.as_deref().and_then(Path::parent);
-        let images: WantedImages = self
-            .project
-            .surfaces
-            .iter()
-            .filter_map(|s| match &s.source {
-                Source::Image { path } => Some((path.clone(), file_candidates(path, project_dir))),
-                _ => None,
-            })
-            .collect();
+        let (mut images, mut videos) = (WantedFiles::new(), WantedFiles::new());
+        for s in &self.project.surfaces {
+            let (wanted, path) = match &s.source {
+                Source::Image { path } => (&mut images, path),
+                Source::Video { path } => (&mut videos, path),
+                _ => continue,
+            };
+            wanted.insert(path.clone(), file_candidates(path, project_dir));
+        }
         if images != self.wanted_images {
             self.inputs.set_images_wanted(images.clone());
             self.wanted_images = images;
+        }
+        if videos != self.wanted_videos {
+            self.inputs.set_videos_wanted(videos.clone());
+            self.wanted_videos = videos;
         }
 
         let keys: BTreeSet<String> = self
@@ -483,6 +491,7 @@ impl Running {
             let source = match input {
                 InputKey::PipeWire(node) => Source::PipeWire { node },
                 InputKey::Image(path) => Source::Image { path },
+                InputKey::Video(path) => Source::Video { path },
             };
             let Some(key) = source_key(&source) else {
                 continue;
@@ -570,7 +579,8 @@ impl Running {
             dirty: self.is_dirty(),
             notice: self.notice.as_deref(),
             source_problem: &|source| match source {
-                Source::Image { path } => self.inputs.image_error(path),
+                Source::Image { path } => self.inputs.error(&InputKey::Image(path.clone())),
+                Source::Video { path } => self.inputs.error(&InputKey::Video(path.clone())),
                 _ => None,
             },
             source_aspect: &|source| {
@@ -618,7 +628,7 @@ impl Running {
 
         let ready = args.smoke_frames.is_some_and(|n| self.frames_drawn >= n)
             && (args.pipewire.is_none() || self.video_frames > 0)
-            && self.images_ready();
+            && self.files_ready();
         let smoke = ready.then(|| centre_pixel_lit(&self.glow, viewport));
 
         self.egui.paint(&self.editor_window.window);
@@ -651,13 +661,25 @@ impl Running {
         self.gl.make_current(&self.editor_window);
     }
 
-    /// Every image the project uses has loaded or failed to, so the smoke
-    /// test judges the real picture, not the placeholder.
-    fn images_ready(&self) -> bool {
-        self.wanted_images.keys().all(|path| {
-            let source = Source::Image { path: path.clone() };
+    /// Every image and video the project uses has a picture or has failed,
+    /// so the smoke test judges the real picture, not the placeholder.
+    fn files_ready(&self) -> bool {
+        let images = self
+            .wanted_images
+            .keys()
+            .map(|path| Source::Image { path: path.clone() });
+        let videos = self
+            .wanted_videos
+            .keys()
+            .map(|path| Source::Video { path: path.clone() });
+        images.chain(videos).all(|source| {
+            let input = match &source {
+                Source::Image { path } => InputKey::Image(path.clone()),
+                Source::Video { path } => InputKey::Video(path.clone()),
+                _ => return true,
+            };
             source_key(&source).is_some_and(|k| self.renderer.has_source(&k))
-                || self.inputs.image_error(path).is_some()
+                || self.inputs.error(&input).is_some()
         })
     }
 

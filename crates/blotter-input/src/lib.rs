@@ -1,8 +1,8 @@
 //! Video inputs. Each backend runs on its own thread and hands the newest
 //! frame to the render thread through [`Inputs`].
 //!
-//! Backends: PipeWire (Linux) and still images. Planned: Syphon, Spout, NDI,
-//! video files.
+//! Backends: PipeWire (Linux), still images, and video files (GStreamer,
+//! with the `video` feature). Planned: Syphon, Spout, NDI.
 //!
 //! Frames are copied into CPU memory for now. Zero-copy GPU import (DMA-BUF,
 //! IOSurface, D3D11 shared handles) will be added per platform.
@@ -10,11 +10,16 @@
 mod images;
 #[cfg(target_os = "linux")]
 mod pipewire;
+mod video;
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-pub use images::{MAX_SIZE as MAX_IMAGE_SIZE, Wanted as WantedImages};
+pub use images::MAX_SIZE as MAX_IMAGE_SIZE;
+
+/// For each file a project uses (keyed by the path stored in the project),
+/// the places to look for it, in order.
+pub type WantedFiles = std::collections::BTreeMap<PathBuf, Vec<PathBuf>>;
 use std::sync::{Arc, Mutex};
 
 /// Byte order of a 4-byte-per-pixel frame.
@@ -65,13 +70,16 @@ pub enum InputKey {
     PipeWire(String),
     /// An image file, by the path stored in the project.
     Image(PathBuf),
+    /// A video file, by the path stored in the project.
+    Video(PathBuf),
 }
 
 #[derive(Default)]
 struct State {
     pipewire_sources: Vec<SourceInfo>,
     frames: HashMap<InputKey, VideoFrame>,
-    image_errors: HashMap<PathBuf, String>,
+    /// Why a file source has no picture.
+    errors: HashMap<InputKey, String>,
 }
 
 type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -94,12 +102,12 @@ impl Shared {
         (self.wake)();
     }
 
-    pub(crate) fn set_image_error(&self, key: &Path, error: Option<String>) {
+    pub(crate) fn set_error(&self, key: &InputKey, error: Option<String>) {
         let mut state = self.lock();
-        let changed = state.image_errors.get(key) != error.as_ref();
+        let changed = state.errors.get(key) != error.as_ref();
         match error {
-            Some(e) => state.image_errors.insert(key.to_owned(), e),
-            None => state.image_errors.remove(key),
+            Some(e) => state.errors.insert(key.clone(), e),
+            None => state.errors.remove(key),
         };
         drop(state);
         if changed {
@@ -119,6 +127,7 @@ impl Shared {
 pub struct Inputs {
     shared: Shared,
     images: images::Loader,
+    videos: video::Players,
     #[cfg(target_os = "linux")]
     pipewire: Option<pipewire::Backend>,
 }
@@ -141,6 +150,7 @@ impl Inputs {
         };
         Self {
             images: images::Loader::start(shared.clone()),
+            videos: video::Players::start(shared.clone()),
             shared,
             #[cfg(target_os = "linux")]
             pipewire,
@@ -166,17 +176,42 @@ impl Inputs {
 
     /// Sets which images to load. Each is delivered once as a frame, and
     /// again whenever its file changes.
-    pub fn set_images_wanted(&self, wanted: WantedImages) {
+    pub fn set_images_wanted(&self, wanted: WantedFiles) {
         self.images.set_wanted(wanted);
     }
 
-    /// Why an image (by the path stored in the project) has no picture.
-    pub fn image_error(&self, key: &Path) -> Option<String> {
-        self.shared.lock().image_errors.get(key).cloned()
+    /// Sets which video files to play, each looping from its start. Players
+    /// for other files are stopped.
+    pub fn set_videos_wanted(&self, wanted: WantedFiles) {
+        self.videos.set_wanted(wanted);
+    }
+
+    /// Why a file source has no picture (missing, unreadable, unsupported).
+    pub fn error(&self, key: &InputKey) -> Option<String> {
+        self.shared.lock().errors.get(key).cloned()
     }
 
     /// Takes the newest unseen frame of every source that has one.
     pub fn take_frames(&self) -> HashMap<InputKey, VideoFrame> {
         std::mem::take(&mut self.shared.lock().frames)
     }
+}
+
+/// Copies `height` rows of `row_bytes` from a buffer with `stride` bytes per row.
+/// Returns `None` if the buffer is too small.
+#[cfg_attr(not(any(target_os = "linux", feature = "video")), allow(dead_code))]
+pub(crate) fn pack_rows(
+    src: &[u8],
+    row_bytes: usize,
+    stride: usize,
+    height: usize,
+) -> Option<Vec<u8>> {
+    if height == 0 || stride < row_bytes || src.len() < stride * (height - 1) + row_bytes {
+        return None;
+    }
+    let mut out = Vec::with_capacity(row_bytes * height);
+    for row in 0..height {
+        out.extend_from_slice(&src[row * stride..row * stride + row_bytes]);
+    }
+    Some(out)
 }

@@ -25,3 +25,9 @@ serde_json = "1.0.157"
 rfd = "0.18.0"
 dirs = "7.0.0"
 serde = { version = "1.0.229", features = ["derive"] }
+
+[features]
+default = ["video"]
+# Video file sources (GStreamer). Build with --no-default-features where
+# GStreamer is not installed.
+video = ["blotter-input/video"]
