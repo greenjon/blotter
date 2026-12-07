@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Blotter
+GenericName=Projection mapping
+Comment=Map video onto real objects with projectors
+Exec=blotter
+Icon=io.github.greenjon.blotter
+Terminal=false
+Categories=AudioVideo;Video;
+Keywords=projection;mapping;projector;VJ;
+StartupWMClass=io.github.greenjon.blotter

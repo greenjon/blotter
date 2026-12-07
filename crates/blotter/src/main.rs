@@ -122,6 +122,23 @@ fn source_status(
     }
 }
 
+/// The desktop's name for Blotter: its Wayland app id and X11 class, which
+/// match the installed `.desktop` file so the windows get its icon.
+const APP_ID: &str = "io.github.greenjon.blotter";
+
+fn app_window(title: &str) -> winit::window::WindowAttributes {
+    let attributes = Window::default_attributes().with_title(title);
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+    let attributes = {
+        // Sets the X11 class too: winit keeps one name for both.
+        use winit::platform::wayland::WindowAttributesExtWayland;
+        attributes.with_name(APP_ID, "blotter")
+    };
+    #[cfg(not(all(unix, not(any(target_os = "macos", target_os = "android")))))]
+    let _ = APP_ID;
+    attributes
+}
+
 /// Points GStreamer at the plugins shipped next to the executable, if
 /// there are any (the Windows package bundles them), so no installed
 /// GStreamer is needed and none is mixed in. Returns the plugin folder.
@@ -256,9 +273,7 @@ impl App {
     }
 
     fn start(&mut self, event_loop: &ActiveEventLoop) -> Result<Running, String> {
-        let attributes = Window::default_attributes()
-            .with_title("Blotter")
-            .with_inner_size(LogicalSize::new(1280.0, 800.0));
+        let attributes = app_window("Blotter").with_inner_size(LogicalSize::new(1280.0, 800.0));
         let (gl, editor_window) = Gl::new(event_loop, attributes, self.args.force_gles)
             .map_err(|e| format!("could not open a GL window: {e}"))?;
         let glow = Arc::new(gl.load_glow());
@@ -571,8 +586,7 @@ impl Running {
                 format!("no monitor {monitor}; there are {}", self.monitors.len())
             })?;
         self.close_output();
-        let attributes = Window::default_attributes()
-            .with_title("Blotter output")
+        let attributes = app_window("Blotter output")
             .with_fullscreen(Some(Fullscreen::Borderless(Some(handle.clone()))));
         let window = self
             .gl

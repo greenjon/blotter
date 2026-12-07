@@ -2,13 +2,26 @@
 
 Projection mapping for Linux, macOS and Windows (Android planned).
 
-Blotter maps video from other applications onto physical surfaces. It takes
-input from Spout, Syphon, PipeWire, NDI and video files (planned), and you warp
-each surface to fit. It does mapping only, with no effects or generative content.
+Blotter maps video onto physical surfaces. Each surface shows an image, a
+video file, a live PipeWire source (Linux) or a built-in pattern, and you
+warp it to fit with corners, a mesh and masks. Scenes, MIDI and OSC control
+make it playable live; autosave, crash restart and source fallbacks make it
+run unattended. It does mapping only, with no effects or generative
+content. Spout, Syphon and NDI input are planned.
 
-**Status:** proof of concept. Corner-pin surfaces showing a test pattern or a
-live PipeWire video source (Linux), an editor window with a preview, and a
-fullscreen output window on a chosen monitor.
+**Status:** early, in testing. See [docs/features.md](docs/features.md).
+
+## Install
+
+Test builds are attached to the
+[releases](https://github.com/greenjon/blotter/releases):
+
+- **Debian, Ubuntu, Raspberry Pi OS (64-bit)**: `blotter_*_amd64.deb` or
+  `blotter_*_arm64.deb`. Install with `sudo apt install ./blotter_*.deb`,
+  which pulls in GStreamer and the other libraries it needs.
+- **Windows**: the zip. Unpack it anywhere and run `blotter.exe`;
+  GStreamer is included.
+- Anything else: build it from source, below.
 
 ## Build and run
 

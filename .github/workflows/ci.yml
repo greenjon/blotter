@@ -12,6 +12,8 @@ jobs:
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -118,6 +120,41 @@ jobs:
           target/debug/blotter --smoke-frames 5 --project ci/playback-test.blotter --dump-frame frames/playback.png
           target/debug/blotter --smoke-frames 5 --project ci/lost-test.blotter --dump-frame frames/lost.png
           target/debug/blotter --smoke-frames 5 --project ci/scenes-test.blotter --scene Red --dump-frame frames/scenes.png
+
+      # The .deb is built from a release binary, installed with its
+      # dependencies, and the installed copy smoke-tested.
+      - name: Package (.deb)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends dpkg-dev
+          cargo build --release --locked -p blotter
+          packaging/linux/build-deb.sh target/release/blotter dist
+      - name: Install and smoke-test the package
+        if: runner.os == 'Linux'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          sudo apt-get install -y ./dist/blotter_*.deb
+          dpkg -s blotter | grep -E '^(Version|Depends):'
+          xvfb-run -a -s "-screen 0 1280x1024x24" \
+            blotter --smoke-frames 5 --dump-frame frames/deb-core.png
+          xvfb-run -a -s "-screen 0 1280x1024x24" \
+            blotter --smoke-frames 5 --project ci/video-mp4-test.blotter --dump-frame frames/deb-video.png
+      - name: Upload package
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: deb-${{ matrix.os }}
+          path: dist/*.deb
+      - name: Attach to draft release
+        if: runner.os == 'Linux' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --draft --prerelease --title "Blotter $GITHUB_REF_NAME" --notes "Test build." ||
+            gh release view "$GITHUB_REF_NAME" > /dev/null
+          gh release upload "$GITHUB_REF_NAME" dist/*.deb --clobber
 
       - name: Upload rendered frames
         if: always()
