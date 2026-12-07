@@ -1,4 +1,5 @@
-//! Video files, played with GStreamer (`video` feature).
+//! Video files, played with GStreamer (`video` feature). Android has its
+//! own player, on the system's decoders: see `video_android.rs`.
 //!
 //! Each file gets a `playbin` with audio off, whose video ends in an appsink
 //! that hands RGBA-family frames to the renderer in real time. Files loop
@@ -15,17 +16,21 @@
 //! tried again when it changes on disk, and every so often anyway (a
 //! glitch, or a USB stick pulled out and put back).
 
+#[cfg(not(target_os = "android"))]
 use crate::{InputKey, Shared, WantedVideos};
 
-#[cfg(feature = "video")]
+#[cfg(all(feature = "video", not(target_os = "android")))]
 pub(crate) use imp::Players;
 
-#[cfg(not(feature = "video"))]
+#[cfg(target_os = "android")]
+pub(crate) use crate::video_android::Players;
+
+#[cfg(not(any(feature = "video", target_os = "android")))]
 pub(crate) struct Players {
     shared: Shared,
 }
 
-#[cfg(not(feature = "video"))]
+#[cfg(not(any(feature = "video", target_os = "android")))]
 impl Players {
     pub(crate) fn start(shared: Shared) -> Self {
         Self { shared }
@@ -45,7 +50,7 @@ impl Players {
     pub(crate) fn restart(&self) {}
 }
 
-#[cfg(feature = "video")]
+#[cfg(all(feature = "video", not(target_os = "android")))]
 mod imp {
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};

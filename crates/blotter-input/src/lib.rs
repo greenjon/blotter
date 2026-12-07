@@ -2,7 +2,8 @@
 //! frame to the render thread through [`Inputs`].
 //!
 //! Backends: PipeWire (Linux), still images, and video files (GStreamer,
-//! with the `video` feature). Planned: Syphon, Spout, NDI.
+//! with the `video` feature; Android's own decoders on Android). Planned:
+//! Syphon, Spout, NDI.
 //!
 //! Frames are copied into CPU memory for now. Zero-copy GPU import (DMA-BUF,
 //! IOSurface, D3D11 shared handles) will be added per platform.
@@ -11,6 +12,8 @@ mod images;
 #[cfg(target_os = "linux")]
 mod pipewire;
 mod video;
+#[cfg(target_os = "android")]
+mod video_android;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;

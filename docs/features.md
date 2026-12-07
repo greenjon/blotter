@@ -77,7 +77,8 @@ and camera-based auto-calibration.
 - Zero-copy GPU import (DMA-BUF on Linux, IOSurface on macOS, D3D11 shared
   textures on Windows), keeping the copy path as a fallback
 - Android build (started: the editor, built-in sources, the output on a
-  second display, and files through the system picker work; video to do)
+  second display, files through the system picker, and video files work;
+  live inputs to do)
 
 ## Later
 

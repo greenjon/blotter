@@ -17,6 +17,10 @@ log = "0.4"
 [target.'cfg(target_os = "linux")'.dependencies]
 pipewire = "0.10.1"
 
+[target.'cfg(target_os = "android")'.dependencies]
+ndk = { version = "0.9", features = ["media", "api-level-26"] }
+ndk-sys = { version = "0.6", features = ["media"] }
+
 [features]
 # Video file playback through GStreamer. Needs the GStreamer development
 # files at build time and its runtime and plugins at run time.

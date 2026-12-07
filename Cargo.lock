@@ -321,6 +321,8 @@ dependencies = [
  "gstreamer-video",
  "image",
  "log",
+ "ndk",
+ "ndk-sys",
  "pipewire",
 ]
 

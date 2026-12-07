@@ -77,10 +77,6 @@ impl Running {
     /// is up; the answer comes back through [`crate::android`].
     #[cfg(target_os = "android")]
     fn start_dialog(&mut self, kind: Dialog) {
-        if let Dialog::Media(_, MediaKind::Video, _) = kind {
-            self.notify("Video files are not available on Android yet".into());
-            return;
-        }
         let file_name = format!("{}.{}", self.project_name(), file::EXTENSION);
         if let Err(e) = crate::android::pick_file(kind, &file_name) {
             self.notify(e);

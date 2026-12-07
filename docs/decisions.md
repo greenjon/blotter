@@ -394,9 +394,19 @@ blotter         the binary: windows, event loop, mode selection
   the first frame after.
 - The app runs full screen (immersive): the status and navigation bars
   covered the editor's edges.
+- Video on Android uses the system's decoders (MediaCodec, through the
+  NDK), not GStreamer, which would add about 100 MB and no hardware
+  decoding. Each file has a thread: extractor, decoder, then an
+  `ImageReader` (the YUV_420_888 layout there is standard, unlike the
+  decoder's own buffers), then YUV to RGB on the CPU into the same frames
+  every other input makes. Frames are paced on our own clock, which gives
+  speed, start and end points, and restarting every video on the same
+  moment. A loop is a seek and decoder flush, so there can be a short
+  hitch at the loop point, where GStreamer's segment seeks have none.
+  Decoding into a GL texture (no CPU copy) is the next step if 4K or
+  several HD videos at once turn out too slow.
 - Not yet: the Back key (it does nothing; it could close popups and
-  prompts), video (planned on Android's own MediaCodec, not GStreamer, which would
-  add about 100 MB), MIDI, and keeping the output going in the background.
+  prompts), MIDI, and keeping the output going in the background.
 - Test builds are signed with a throwaway key made at build time, so an
   update needs uninstalling the previous one. A release key comes with a
   real release.
