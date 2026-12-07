@@ -6,8 +6,9 @@ Blotter maps video from other applications onto physical surfaces. It takes
 input from Spout, Syphon, PipeWire, NDI and video files (planned), and you warp
 each surface to fit. It does mapping only, with no effects or generative content.
 
-**Status:** early scaffold. One editor window with draggable corner-pin
-surfaces showing a test pattern.
+**Status:** proof of concept. Corner-pin surfaces showing a test pattern or a
+live PipeWire video source (Linux), an editor window with a preview, and a
+fullscreen output window on a chosen monitor.
 
 ## Build and run
 
@@ -17,17 +18,30 @@ Install Rust with [rustup](https://rustup.rs), then:
 cargo run -p blotter
 ```
 
-On Linux you need the usual X11/Wayland and Mesa (or vendor) GL libraries,
-which desktop distributions already include.
+On Linux you also need the PipeWire development headers and libclang:
+`sudo dnf install pipewire-devel clang-devel` on Fedora, or
+`sudo apt install libpipewire-0.3-dev libclang-dev` on Debian/Ubuntu.
 
-Options: `--gles` forces OpenGL ES 3.0. `--smoke-frames N` draws N frames,
-checks the output and exits (used by CI). `--help` lists them.
+To try a live input without a camera, publish GStreamer test bars:
+
+```sh
+gst-launch-1.0 videotestsrc is-live=true ! video/x-raw,format=BGRx,width=1280,height=720 \
+  ! pipewiresink mode=provide 'stream-properties=props,media.class=Video/Source,node.name=test-bars'
+```
+
+Then choose "test-bars" as a surface's source in the editor.
+
+Useful options: `--project file.json` opens a project, `--pipewire NODE` puts a
+PipeWire source on the first surface, `--output N` opens the fullscreen output
+on monitor N, and `--gles` forces OpenGL ES 3.0. `--help` lists them all,
+including the smoke-test options CI uses. In the output window, Esc closes it.
 
 ## Layout
 
 | Crate | Role |
 |---|---|
 | `blotter-core` | Project model and commands (undo/redo, serializable) |
+| `blotter-input` | Video inputs on background threads (PipeWire today) |
 | `blotter-render` | OpenGL 3.3 / GLES 3.0 renderer |
 | `blotter-ui` | egui editor; emits commands, never touches GL |
 | `blotter` | The executable: windows, GL context, event loop |

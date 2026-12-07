@@ -1,7 +1,7 @@
 //! The egui editor. It reads the [`Project`] and returns [`EditorAction`]s;
 //! it never changes the project or touches GL state itself.
 
-use blotter_core::{Command, Project, SurfaceId, Vec2};
+use blotter_core::{Command, Project, Source, SurfaceId, Vec2};
 use egui::{Color32, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Sense, Stroke};
 
 /// What the editor wants done this frame, in order.
@@ -13,6 +13,16 @@ pub enum EditorAction {
     Continue(Command),
     Undo,
     Redo,
+    /// Open the fullscreen output window on the monitor with this index.
+    OpenOutput(usize),
+    CloseOutput,
+}
+
+/// A selectable live video source.
+pub struct SourceChoice {
+    /// Identifier stored in the project (PipeWire: `node.name`).
+    pub name: String,
+    pub description: String,
 }
 
 /// Read-only facts the host shows in the editor.
@@ -21,11 +31,19 @@ pub struct EditorInfo<'a> {
     pub can_redo: bool,
     /// Shown at the bottom of the side panel, e.g. the GL version.
     pub status: &'a str,
+    pub pipewire_sources: &'a [SourceChoice],
+    /// Names of the connected monitors, by index.
+    pub monitors: &'a [String],
+    /// The monitor the output window is open on, if it is open.
+    pub output_monitor: Option<usize>,
+    /// Width / height of the output. The preview keeps this aspect ratio.
+    pub output_aspect: f32,
 }
 
 #[derive(Default)]
 pub struct Editor {
     selected: Option<SurfaceId>,
+    monitor_choice: usize,
 }
 
 const HANDLE_RADIUS: f32 = 7.0;
@@ -55,7 +73,13 @@ impl Editor {
 
         let preview = egui::CentralPanel::no_frame()
             .show(ui, |ui| {
-                let rect = ui.max_rect();
+                let rect = fit_aspect(ui.max_rect().shrink(8.0), info.output_aspect);
+                ui.painter().rect_stroke(
+                    rect,
+                    0.0,
+                    Stroke::new(1.0, Color32::from_gray(70)),
+                    egui::StrokeKind::Outside,
+                );
                 self.handles(ui, rect, project, &mut actions);
                 rect
             })
@@ -123,14 +147,53 @@ impl Editor {
             if r.changed() {
                 actions.push(gesture(&r, Command::SetOpacity { id, opacity }));
             }
+            source_picker(ui, id, &s.source, info.pipewire_sources, actions);
             if ui.button("Remove surface").clicked() {
                 actions.push(EditorAction::Apply(Command::RemoveSurface { id }));
             }
         }
+        ui.separator();
+        self.output_controls(ui, info, actions);
 
         ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
             ui.small(info.status);
         });
+    }
+
+    fn output_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        info: &EditorInfo,
+        actions: &mut Vec<EditorAction>,
+    ) {
+        ui.label("Output");
+        if info.monitors.is_empty() {
+            ui.weak("No monitors found");
+            return;
+        }
+        self.monitor_choice = self.monitor_choice.min(info.monitors.len() - 1);
+        egui::ComboBox::from_id_salt("output-monitor")
+            .selected_text(&info.monitors[self.monitor_choice])
+            .show_ui(ui, |ui| {
+                for (i, name) in info.monitors.iter().enumerate() {
+                    ui.selectable_value(&mut self.monitor_choice, i, name);
+                }
+            });
+        match info.output_monitor {
+            Some(open) => {
+                if open != self.monitor_choice && ui.button("Move output here").clicked() {
+                    actions.push(EditorAction::OpenOutput(self.monitor_choice));
+                }
+                if ui.button("Close output").clicked() {
+                    actions.push(EditorAction::CloseOutput);
+                }
+            }
+            None => {
+                if ui.button("Open fullscreen output").clicked() {
+                    actions.push(EditorAction::OpenOutput(self.monitor_choice));
+                }
+            }
+        }
     }
 
     /// Outlines and draggable corner handles drawn over the preview.
@@ -196,6 +259,64 @@ impl Editor {
     }
 }
 
+fn source_picker(
+    ui: &mut egui::Ui,
+    id: SurfaceId,
+    current: &Source,
+    pipewire: &[SourceChoice],
+    actions: &mut Vec<EditorAction>,
+) {
+    let label = match current {
+        Source::TestPattern => "Test pattern".to_owned(),
+        Source::PipeWire { node } => match pipewire.iter().find(|c| &c.name == node) {
+            Some(c) => c.description.clone(),
+            None => format!("{node} (not running)"),
+        },
+    };
+    let mut chosen = None;
+    egui::ComboBox::from_label("Source")
+        .selected_text(label)
+        .show_ui(ui, |ui| {
+            if ui
+                .selectable_label(*current == Source::TestPattern, "Test pattern")
+                .clicked()
+            {
+                chosen = Some(Source::TestPattern);
+            }
+            if !pipewire.is_empty() {
+                ui.separator();
+                ui.weak("PipeWire");
+            }
+            for c in pipewire {
+                let source = Source::PipeWire {
+                    node: c.name.clone(),
+                };
+                let r = ui
+                    .selectable_label(*current == source, &c.description)
+                    .on_hover_text(&c.name);
+                if r.clicked() {
+                    chosen = Some(source);
+                }
+            }
+        });
+    if let Some(source) = chosen.filter(|s| s != current) {
+        actions.push(EditorAction::Apply(Command::SetSource { id, source }));
+    }
+}
+
+/// The largest rectangle with the given aspect ratio centred in `outer`.
+fn fit_aspect(outer: Rect, aspect: f32) -> Rect {
+    if !(aspect.is_finite() && aspect > 0.0) || outer.height() <= 0.0 {
+        return outer;
+    }
+    let size = if outer.width() / outer.height() > aspect {
+        egui::vec2(outer.height() * aspect, outer.height())
+    } else {
+        egui::vec2(outer.width(), outer.width() / aspect)
+    };
+    Rect::from_center_size(outer.center(), size)
+}
+
 /// First frame of a drag starts an undo step; later frames continue it.
 fn gesture(r: &egui::Response, cmd: Command) -> EditorAction {
     if r.dragged() && !r.drag_started() {
@@ -217,4 +338,19 @@ fn shortcuts(ctx: &egui::Context, actions: &mut Vec<EditorAction>) {
             actions.push(EditorAction::Undo);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fit_aspect_letterboxes() {
+        let outer = Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 100.0));
+        let r = fit_aspect(outer, 1.0);
+        assert_eq!(r.size(), egui::vec2(100.0, 100.0));
+        assert_eq!(r.center(), outer.center());
+        let r = fit_aspect(outer, 4.0);
+        assert_eq!(r.size(), egui::vec2(200.0, 50.0));
+    }
 }

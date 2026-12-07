@@ -3,7 +3,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::geom::Vec2;
-use crate::model::{Project, Surface, SurfaceId};
+use crate::model::{Project, Source, Surface, SurfaceId};
 
 /// A change to a [`Project`]. Every edit goes through a command, so every edit
 /// can be undone, logged, or sent to a remote render node.
@@ -33,6 +33,10 @@ pub enum Command {
     SetVisible {
         id: SurfaceId,
         visible: bool,
+    },
+    SetSource {
+        id: SurfaceId,
+        source: Source,
     },
     Rename {
         id: SurfaceId,
@@ -107,6 +111,11 @@ impl Command {
                 let s = project.surface_mut(id).ok_or(missing(id))?;
                 let old = std::mem::replace(&mut s.visible, visible);
                 SetVisible { id, visible: old }
+            }
+            SetSource { id, source } => {
+                let s = project.surface_mut(id).ok_or(missing(id))?;
+                let old = std::mem::replace(&mut s.source, source);
+                SetSource { id, source: old }
             }
             Rename { id, name } => {
                 let s = project.surface_mut(id).ok_or(missing(id))?;
@@ -217,6 +226,10 @@ mod tests {
             .unwrap();
         h.apply(&mut p, Command::SetVisible { id, visible: false })
             .unwrap();
+        let source = Source::PipeWire {
+            node: "test".into(),
+        };
+        h.apply(&mut p, Command::SetSource { id, source }).unwrap();
         h.apply(&mut p, Command::RemoveSurface { id }).unwrap();
         let edited = p.clone();
         assert_eq!(p.surfaces.len(), 1);

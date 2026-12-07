@@ -32,7 +32,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            xvfb libgl1-mesa-dri libegl1 libgles2 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2
+            xvfb libgl1-mesa-dri libegl1 libgles2 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 \
+            libpipewire-0.3-dev libclang-dev clang \
+            pipewire wireplumber dbus gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-pipewire
 
       - name: Format
         if: matrix.os == 'ubuntu-24.04'
@@ -56,6 +58,15 @@ jobs:
             target/debug/blotter --smoke-frames 5 --dump-frame frames/core.png
           xvfb-run -a -s "-screen 0 1280x1024x24" \
             target/debug/blotter --smoke-frames 5 --gles --dump-frame frames/gles.png
+
+      - name: Smoke test (Linux, PipeWire input)
+        if: runner.os == 'Linux'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          mkdir -p frames
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" \
+            ci/pipewire-smoke.sh target/debug/blotter frames
 
       # macOS runners have no GPU; this runs on Apple's software renderer.
       - name: Smoke test (macOS, GL 4.1 core, Apple Software Renderer)

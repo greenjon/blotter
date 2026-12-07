@@ -11,7 +11,9 @@ pub struct SurfaceId(pub u32);
 pub enum Source {
     /// Built-in calibration pattern.
     TestPattern,
-    // Planned: PipeWire, Syphon, Spout, Ndi, VideoFile.
+    /// A PipeWire video source (Linux), identified by its `node.name`.
+    PipeWire { node: String },
+    // Planned: Syphon, Spout, Ndi, VideoFile.
 }
 
 /// A mapped surface: a source drawn into a quad on the output.

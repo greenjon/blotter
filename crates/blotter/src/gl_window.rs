@@ -1,4 +1,6 @@
-//! A winit window with an OpenGL 3.3 core or OpenGL ES 3.0 context.
+//! One OpenGL 3.3 core or OpenGL ES 3.0 context shared by several winit
+//! windows. Each window has its own surface; the context is made current on
+//! whichever window is being drawn.
 
 use std::error::Error;
 use std::num::NonZeroU32;
@@ -7,31 +9,37 @@ use blotter_render::GlFlavor;
 use glutin::config::{Config, ConfigTemplateBuilder, GlConfig};
 use glutin::context::{
     ContextApi, ContextAttributesBuilder, GlProfile, NotCurrentGlContext, PossiblyCurrentContext,
-    Version,
+    PossiblyCurrentGlContext, Version,
 };
 use glutin::display::{GetGlDisplay, GlDisplay};
 use glutin::surface::{GlSurface, Surface, SwapInterval, WindowSurface};
 use glutin_winit::{DisplayBuilder, GlWindow as _};
-use winit::dpi::{LogicalSize, PhysicalSize};
+use winit::dpi::PhysicalSize;
 use winit::event_loop::ActiveEventLoop;
 use winit::raw_window_handle::HasWindowHandle;
-use winit::window::Window;
+use winit::window::{Window, WindowAttributes};
 
-pub struct GlWindow {
-    // Field order matters: the surface and context must drop before the window.
-    surface: Surface<WindowSurface>,
+pub struct Gl {
+    config: Config,
     context: PossiblyCurrentContext,
-    pub window: Window,
     pub flavor: GlFlavor,
 }
 
-impl GlWindow {
-    /// Opens the editor window and makes its context current. Tries desktop
-    /// GL 3.3 core first, then GLES 3.0, unless `force_gles` is set.
-    pub fn new(event_loop: &ActiveEventLoop, force_gles: bool) -> Result<Self, Box<dyn Error>> {
-        let attributes = Window::default_attributes()
-            .with_title("Blotter")
-            .with_inner_size(LogicalSize::new(1280.0, 800.0));
+/// A window and its GL surface. Drop it while its [`Gl`] is still alive.
+pub struct GlWindow {
+    // Field order matters: the surface must drop before the window.
+    surface: Surface<WindowSurface>,
+    pub window: Window,
+}
+
+impl Gl {
+    /// Creates the first window and the context, current on that window.
+    /// Tries desktop GL 3.3 core first, then GLES 3.0, unless `force_gles`.
+    pub fn new(
+        event_loop: &ActiveEventLoop,
+        attributes: WindowAttributes,
+        force_gles: bool,
+    ) -> Result<(Self, GlWindow), Box<dyn Error>> {
         let template = ConfigTemplateBuilder::new().with_alpha_size(8);
         let (window, config) = DisplayBuilder::new()
             .with_window_attributes(Some(attributes))
@@ -48,7 +56,7 @@ impl GlWindow {
             .with_context_api(ContextApi::Gles(Some(Version::new(3, 0))))
             .build(Some(raw));
 
-        // SAFETY: `raw` belongs to `window`, which outlives the context (field order).
+        // SAFETY: `raw` belongs to `window`, which is alive for this call.
         let (context, flavor) = unsafe {
             let try_es = || {
                 display
@@ -68,40 +76,87 @@ impl GlWindow {
             }
         };
 
-        let surface_attributes = window.build_surface_attributes(Default::default())?;
-        // SAFETY: as above, the window outlives the surface.
-        let surface = unsafe { display.create_window_surface(&config, &surface_attributes)? };
+        let surface = create_surface(&config, &window)?;
         let context = context.make_current(&surface)?;
-        if let Err(e) = surface.set_swap_interval(&context, SwapInterval::Wait(NonZeroU32::MIN)) {
-            log::warn!("could not enable vsync: {e}");
-        }
-
-        Ok(Self {
-            surface,
+        let gl = Self {
+            config,
             context,
-            window,
             flavor,
-        })
+        };
+        let window = GlWindow { surface, window };
+        gl.set_vsync(&window, true);
+        Ok((gl, window))
     }
 
-    /// Loads GL function pointers for this window's (current) context.
+    /// Creates another window that can be drawn with this context.
+    pub fn create_window(
+        &self,
+        event_loop: &ActiveEventLoop,
+        attributes: WindowAttributes,
+    ) -> Result<GlWindow, Box<dyn Error>> {
+        let window = glutin_winit::finalize_window(event_loop, attributes, &self.config)?;
+        let surface = create_surface(&self.config, &window)?;
+        Ok(GlWindow { surface, window })
+    }
+
+    /// Directs GL drawing to `window`.
+    pub fn make_current(&self, window: &GlWindow) -> bool {
+        match self.context.make_current(&window.surface) {
+            Ok(()) => true,
+            Err(e) => {
+                log::error!("make_current failed: {e}");
+                false
+            }
+        }
+    }
+
+    /// Makes `window` current and sets whether its buffer swaps wait for vblank.
+    pub fn set_vsync(&self, window: &GlWindow, on: bool) {
+        if !self.make_current(window) {
+            return;
+        }
+        let interval = if on {
+            SwapInterval::Wait(NonZeroU32::MIN)
+        } else {
+            SwapInterval::DontWait
+        };
+        if let Err(e) = window.surface.set_swap_interval(&self.context, interval) {
+            log::warn!("could not set swap interval: {e}");
+        }
+    }
+
+    /// Loads GL function pointers. The context must be current.
     pub fn load_glow(&self) -> glow::Context {
         let display = self.context.display();
         // SAFETY: the context is current; the loader returns its function pointers.
         unsafe { glow::Context::from_loader_function_cstr(|name| display.get_proc_address(name)) }
     }
 
-    pub fn resize(&self, size: PhysicalSize<u32>) {
+    pub fn resize(&self, window: &GlWindow, size: PhysicalSize<u32>) {
         if let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) {
-            self.surface.resize(&self.context, w, h);
+            window.surface.resize(&self.context, w, h);
         }
     }
 
-    pub fn swap_buffers(&self) {
-        if let Err(e) = self.surface.swap_buffers(&self.context) {
+    /// Presents `window`, which must be current.
+    pub fn swap_buffers(&self, window: &GlWindow) {
+        if let Err(e) = window.surface.swap_buffers(&self.context) {
             log::error!("swap_buffers failed: {e}");
         }
     }
+}
+
+fn create_surface(
+    config: &Config,
+    window: &Window,
+) -> Result<Surface<WindowSurface>, Box<dyn Error>> {
+    let attributes = window.build_surface_attributes(Default::default())?;
+    // SAFETY: the caller keeps the window alive for as long as the surface (GlWindow field order).
+    Ok(unsafe {
+        config
+            .display()
+            .create_window_surface(config, &attributes)?
+    })
 }
 
 /// Prefers configs with more MSAA samples (smoother warped edges), capped at 4.

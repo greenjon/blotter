@@ -10,3 +10,4 @@ publish = false
 [dependencies]
 blotter-core.workspace = true
 glow = "0.17"
+log = "0.4.35"

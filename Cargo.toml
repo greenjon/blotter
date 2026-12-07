@@ -12,6 +12,7 @@ repository = "https://github.com/greenjon/blotter"
 blotter-core = { path = "crates/blotter-core" }
 blotter-render = { path = "crates/blotter-render" }
 blotter-ui = { path = "crates/blotter-ui" }
+blotter-input = { path = "crates/blotter-input" }
 
 [profile.dev.package."*"]
 opt-level = 2

@@ -73,10 +73,16 @@ Metal backend can be added later.
 
 ```
 blotter-core    project model + serializable Commands (single source of truth)
+blotter-input   video input backends, each on its own thread
 blotter-render  GL renderer: reads the model, draws warped surfaces
 blotter-ui      egui editor: reads the model, emits Commands, never touches GL state
 blotter         the binary: windows, event loop, mode selection
 ```
+
+- **One GL context, many windows.** The editor window and each fullscreen
+  output window have their own surface, and the single context is made current
+  on whichever window is drawing. Textures, including live video, are uploaded
+  once and drawn everywhere. Outputs wait for vblank; the editor does not.
 
 - **The UI never mutates the model directly.** It produces `Command`s, and the
   core applies them. That gives undo/redo for free. It also means a remote
@@ -90,11 +96,29 @@ blotter         the binary: windows, event loop, mode selection
 - The Android build is the same binary, which gives both Android roles without
   a second codebase.
 
+## Video input
+
+### PipeWire (implemented)
+
+- One thread runs a PipeWire main loop. It watches the registry for
+  `Video/Source` nodes and keeps one input stream open for each source that a
+  surface uses and that is on the graph.
+- Sources are identified by `node.name`, which survives restarts. Node ids do not.
+- **Safety rule: never auto-link to a default source.** A stream is only
+  connected when its named target is present, and it sets
+  `node.dont-fallback` and `node.dont-reconnect`. Without that, the session
+  manager may link an input stream to the default video source, which is
+  usually a webcam.
+- **Current data path:** shared-memory buffers (BGRx/BGRA/RGBx/RGBA). Each
+  frame is copied to tightly packed rows and uploaded with `glTexSubImage2D`.
+  This works with every producer. Zero-copy DMA-BUF import
+  (`EGL_EXT_image_dma_buf_import`) comes next; the copy path remains as the
+  fallback.
+
 ## Other dependencies (planned)
 
 | Need | Choice |
 |---|---|
-| PipeWire | `pipewire` crate (official freedesktop bindings) |
 | Syphon | Syphon framework built from source, called via `objc2` |
 | Spout | Small C shim over SpoutLibrary, called via FFI |
 | NDI | NDI SDK (C), via FFI. The SDK ships x86_64, aarch64 and universal macOS binaries |

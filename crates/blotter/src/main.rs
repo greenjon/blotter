@@ -3,20 +3,29 @@
 mod args;
 mod gl_window;
 
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use blotter_core::{History, Project};
-use blotter_render::{Renderer, Viewport};
-use blotter_ui::{Editor, EditorAction, EditorInfo};
+use blotter_core::{History, Project, Source};
+use blotter_input::Inputs;
+use blotter_render::{FrameRef, Renderer, Viewport, source_key};
+use blotter_ui::{Editor, EditorAction, EditorInfo, SourceChoice};
 use glow::HasContext;
 use winit::application::ApplicationHandler;
-use winit::event::WindowEvent;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, KeyEvent, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::window::WindowId;
+use winit::keyboard::{Key, NamedKey};
+use winit::monitor::MonitorHandle;
+use winit::window::{Fullscreen, Window, WindowId};
 
 use crate::args::Args;
-use crate::gl_window::GlWindow;
+use crate::gl_window::{Gl, GlWindow};
+
+/// How long a smoke test may wait for its first video frame.
+const SMOKE_TIMEOUT: Duration = Duration::from_secs(20);
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -32,7 +41,7 @@ fn main() {
         return;
     }
 
-    let event_loop = EventLoop::<RepaintRequest>::with_user_event()
+    let event_loop = EventLoop::<Wake>::with_user_event()
         .build()
         .expect("could not create event loop");
     let proxy = event_loop.create_proxy();
@@ -41,6 +50,7 @@ fn main() {
         proxy,
         running: None,
         exit_code: 0,
+        started: Instant::now(),
     };
     if let Err(e) = event_loop.run_app(&mut app) {
         log::error!("event loop error: {e}");
@@ -49,29 +59,44 @@ fn main() {
     std::process::exit(app.exit_code);
 }
 
-/// Sent by egui (possibly from another thread) when it wants a repaint.
-struct RepaintRequest {
+/// Sent from other threads (egui, input backends) to ask for a repaint.
+struct Wake {
     delay: Duration,
 }
 
 struct App {
     args: Args,
-    proxy: EventLoopProxy<RepaintRequest>,
+    proxy: EventLoopProxy<Wake>,
     running: Option<Running>,
     exit_code: i32,
+    started: Instant,
+}
+
+struct Output {
+    window: GlWindow,
+    monitor: usize,
 }
 
 /// Everything that exists while the editor window is open.
+///
+/// Field order is drop order: windows go before the GL context.
 struct Running {
-    window: GlWindow,
-    gl: Arc<glow::Context>,
+    output: Option<Output>,
+    editor_window: GlWindow,
     egui: egui_glow::EguiGlow,
     renderer: Renderer,
+    glow: Arc<glow::Context>,
+    gl: Gl,
+    inputs: Inputs,
     editor: Editor,
     project: Project,
     history: History,
     status: String,
-    frames: u64,
+    monitors: Vec<MonitorHandle>,
+    /// PipeWire node names the inputs were last asked to stream.
+    wanted: BTreeSet<String>,
+    frames_drawn: u64,
+    video_frames: u64,
     next_repaint: Option<Instant>,
 }
 
@@ -81,86 +106,159 @@ impl App {
         self.exit_code = 1;
         event_loop.exit();
     }
+
+    fn start(&mut self, event_loop: &ActiveEventLoop) -> Result<Running, String> {
+        let attributes = Window::default_attributes()
+            .with_title("Blotter")
+            .with_inner_size(LogicalSize::new(1280.0, 800.0));
+        let (gl, editor_window) = Gl::new(event_loop, attributes, self.args.force_gles)
+            .map_err(|e| format!("could not open a GL window: {e}"))?;
+        let glow = Arc::new(gl.load_glow());
+        // SAFETY: the context is current (Gl::new leaves it current).
+        let status = unsafe {
+            format!(
+                "{} · {}",
+                glow.get_parameter_string(glow::VERSION),
+                glow.get_parameter_string(glow::RENDERER)
+            )
+        };
+        log::info!("GL: {status} ({:?})", gl.flavor);
+
+        let renderer =
+            Renderer::new(&glow, gl.flavor).map_err(|e| format!("renderer setup failed: {e}"))?;
+        let egui = egui_glow::EguiGlow::new(event_loop, glow.clone(), None, None, true);
+        let proxy = self.proxy.clone();
+        egui.egui_ctx.set_request_repaint_callback(move |info| {
+            // Fails only once the event loop has exited, when nothing needs painting.
+            let _ = proxy.send_event(Wake { delay: info.delay });
+        });
+        let proxy = self.proxy.clone();
+        let inputs = Inputs::new(move || {
+            let _ = proxy.send_event(Wake {
+                delay: Duration::ZERO,
+            });
+        });
+
+        let mut project = match &self.args.project {
+            Some(path) => load_project(path)?,
+            None => Project::with_default_surface(),
+        };
+        if let Some(node) = &self.args.pipewire
+            && let Some(first) = project.surfaces.first_mut()
+        {
+            first.source = Source::PipeWire { node: node.clone() };
+        }
+
+        let monitors: Vec<_> = event_loop.available_monitors().collect();
+        for (i, m) in monitors.iter().enumerate() {
+            log::info!("monitor {i}: {}", monitor_label(m));
+        }
+
+        Ok(Running {
+            output: None,
+            editor_window,
+            egui,
+            renderer,
+            glow,
+            gl,
+            inputs,
+            editor: Editor::default(),
+            project,
+            history: History::default(),
+            status,
+            monitors,
+            wanted: BTreeSet::new(),
+            frames_drawn: 0,
+            video_frames: 0,
+            next_repaint: None,
+        })
+    }
+
+    fn smoke_done(&mut self, event_loop: &ActiveEventLoop, passed: bool) {
+        let (frames, video) = self
+            .running
+            .as_ref()
+            .map_or((0, 0), |r| (r.frames_drawn, r.video_frames));
+        if passed {
+            log::info!("smoke test passed after {frames} frames ({video} video frames)");
+        } else {
+            self.exit_code = 1;
+            log::error!("smoke test failed: preview centre pixel is dark");
+        }
+        event_loop.exit();
+    }
 }
 
-impl ApplicationHandler<RepaintRequest> for App {
+impl ApplicationHandler<Wake> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.running.is_some() {
             return;
         }
-        let window = match GlWindow::new(event_loop, self.args.force_gles) {
-            Ok(w) => w,
-            Err(e) => return self.fail(event_loop, &format!("could not open a GL window: {e}")),
-        };
-        let gl = Arc::new(window.load_glow());
-        // SAFETY: the context was made current in GlWindow::new.
-        let status = unsafe {
-            format!(
-                "{} · {}",
-                gl.get_parameter_string(glow::VERSION),
-                gl.get_parameter_string(glow::RENDERER)
-            )
-        };
-        log::info!("GL: {status} ({:?})", window.flavor);
-
-        let renderer = match Renderer::new(&gl, window.flavor) {
+        let mut running = match self.start(event_loop) {
             Ok(r) => r,
-            Err(e) => return self.fail(event_loop, &format!("renderer setup failed: {e}")),
+            Err(e) => return self.fail(event_loop, &e),
         };
-        let egui = egui_glow::EguiGlow::new(event_loop, gl.clone(), None, None, true);
-        let proxy = self.proxy.clone();
-        egui.egui_ctx.set_request_repaint_callback(move |info| {
-            // Fails only if the event loop has exited, when there is nothing to repaint.
-            let _ = proxy.send_event(RepaintRequest { delay: info.delay });
-        });
-
-        self.running = Some(Running {
-            window,
-            gl,
-            egui,
-            renderer,
-            editor: Editor::default(),
-            project: Project::with_default_surface(),
-            history: History::default(),
-            status,
-            frames: 0,
-            next_repaint: None,
-        });
-        if let Some(r) = &self.running {
-            r.window.window.request_redraw();
+        if let Some(n) = self.args.output
+            && let Err(e) = running.open_output(event_loop, n)
+        {
+            return self.fail(event_loop, &e);
         }
+        running.editor_window.window.request_redraw();
+        self.running = Some(running);
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let Some(r) = &mut self.running else { return };
+
+        if r.output
+            .as_ref()
+            .is_some_and(|o| o.window.window.id() == id)
+        {
+            match event {
+                WindowEvent::CloseRequested => r.close_output(),
+                WindowEvent::KeyboardInput {
+                    event:
+                        KeyEvent {
+                            logical_key: Key::Named(NamedKey::Escape),
+                            state: ElementState::Pressed,
+                            ..
+                        },
+                    ..
+                } => r.close_output(),
+                WindowEvent::Resized(size) => {
+                    if let Some(o) = &r.output {
+                        r.gl.resize(&o.window, size);
+                    }
+                    r.editor_window.window.request_redraw();
+                }
+                // The editor's redraw draws the output too.
+                WindowEvent::RedrawRequested => r.editor_window.window.request_redraw(),
+                _ => {}
+            }
+            return;
+        }
+
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
-                r.window.resize(size);
-                r.window.window.request_redraw();
+                r.gl.resize(&r.editor_window, size);
+                r.editor_window.window.request_redraw();
             }
             WindowEvent::RedrawRequested => {
-                let smoke_result = r.redraw(&self.args);
-                if let Some(ok) = smoke_result {
-                    if ok {
-                        log::info!("smoke test passed after {} frames", r.frames);
-                    } else {
-                        self.exit_code = 1;
-                        log::error!("smoke test failed: preview centre pixel is black");
-                    }
-                    event_loop.exit();
+                if let Some(passed) = r.redraw(event_loop, &self.args) {
+                    self.smoke_done(event_loop, passed);
                 }
             }
             other => {
-                let response = r.egui.on_window_event(&r.window.window, &other);
+                let response = r.egui.on_window_event(&r.editor_window.window, &other);
                 if response.repaint {
-                    r.window.window.request_redraw();
+                    r.editor_window.window.request_redraw();
                 }
             }
         }
     }
 
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: RepaintRequest) {
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: Wake) {
         let Some(r) = &mut self.running else { return };
         if let Some(at) = Instant::now().checked_add(event.delay) {
             r.next_repaint = Some(r.next_repaint.map_or(at, |t| t.min(at)));
@@ -168,16 +266,19 @@ impl ApplicationHandler<RepaintRequest> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.args.smoke_frames.is_some() && self.started.elapsed() > SMOKE_TIMEOUT {
+            return self.fail(event_loop, "smoke test timed out waiting for video frames");
+        }
         let Some(r) = &mut self.running else { return };
         if self.args.smoke_frames.is_some() {
-            r.window.window.request_redraw();
+            r.editor_window.window.request_redraw();
             event_loop.set_control_flow(ControlFlow::Poll);
             return;
         }
         match r.next_repaint {
             Some(t) if t <= Instant::now() => {
                 r.next_repaint = None;
-                r.window.window.request_redraw();
+                r.editor_window.window.request_redraw();
                 event_loop.set_control_flow(ControlFlow::Wait);
             }
             Some(t) => event_loop.set_control_flow(ControlFlow::WaitUntil(t)),
@@ -187,30 +288,164 @@ impl ApplicationHandler<RepaintRequest> for App {
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         if let Some(mut r) = self.running.take() {
-            r.renderer.destroy(&r.gl);
+            r.close_output();
+            r.gl.make_current(&r.editor_window);
+            r.renderer.destroy(&r.glow);
             r.egui.destroy();
         }
     }
 }
 
 impl Running {
-    /// Draws one frame. In smoke-test mode, returns `Some(passed)` once the
-    /// requested number of frames has been drawn.
-    fn redraw(&mut self, args: &Args) -> Option<bool> {
+    fn open_output(&mut self, event_loop: &ActiveEventLoop, monitor: usize) -> Result<(), String> {
+        let handle =
+            self.monitors.get(monitor).cloned().ok_or_else(|| {
+                format!("no monitor {monitor}; there are {}", self.monitors.len())
+            })?;
+        self.close_output();
+        let attributes = Window::default_attributes()
+            .with_title("Blotter output")
+            .with_fullscreen(Some(Fullscreen::Borderless(Some(handle.clone()))));
+        let window = self
+            .gl
+            .create_window(event_loop, attributes)
+            .map_err(|e| format!("could not open output window: {e}"))?;
+        window.window.set_cursor_visible(false);
+        // Pace frames on the output's vblank; the editor must not also wait.
+        self.gl.set_vsync(&window, true);
+        self.gl.set_vsync(&self.editor_window, false);
+        log::info!(
+            "output open on monitor {monitor}: {}",
+            monitor_label(&handle)
+        );
+        self.output = Some(Output { window, monitor });
+        Ok(())
+    }
+
+    fn close_output(&mut self) {
+        if self.output.is_some() {
+            // Never leave the context current on a surface that is being destroyed.
+            self.gl.make_current(&self.editor_window);
+            self.output = None;
+            self.gl.set_vsync(&self.editor_window, true);
+            self.editor_window.window.request_redraw();
+            log::info!("output closed");
+        }
+    }
+
+    /// Uploads new video frames and starts or stops streams to match the project.
+    fn update_inputs(&mut self) {
+        let wanted: BTreeSet<String> = self
+            .project
+            .surfaces
+            .iter()
+            .filter_map(|s| match &s.source {
+                Source::PipeWire { node } => Some(node.clone()),
+                _ => None,
+            })
+            .collect();
+        if wanted != self.wanted {
+            self.inputs.set_pipewire_wanted(wanted.clone());
+            self.wanted = wanted;
+        }
+
+        let keys: BTreeSet<String> = self
+            .project
+            .surfaces
+            .iter()
+            .filter_map(|s| source_key(&s.source))
+            .collect();
+        self.renderer.retain_sources(&self.glow, &keys);
+        for (node, frame) in self.inputs.take_frames() {
+            let Some(key) = source_key(&Source::PipeWire { node }) else {
+                continue;
+            };
+            if !keys.contains(&key) {
+                continue;
+            }
+            let frame_ref = FrameRef {
+                width: frame.width,
+                height: frame.height,
+                bgr: frame.format.is_bgr(),
+                opaque: frame.format.is_opaque(),
+                data: &frame.data,
+            };
+            self.renderer.update_source(&self.glow, &key, frame_ref);
+            self.video_frames += 1;
+        }
+    }
+
+    /// Draws the editor and, if open, the output. In smoke-test mode, returns
+    /// `Some(passed)` once the test has run.
+    fn redraw(&mut self, event_loop: &ActiveEventLoop, args: &Args) -> Option<bool> {
+        if !self.gl.make_current(&self.editor_window) {
+            return None;
+        }
+        self.update_inputs();
+        self.monitors = event_loop.available_monitors().collect();
+
+        let (actions, preview) = self.run_editor_ui();
+        let had_actions = !actions.is_empty();
+        for action in self.apply(actions) {
+            let result = match action {
+                EditorAction::OpenOutput(n) => self.open_output(event_loop, n),
+                _ => {
+                    self.close_output();
+                    Ok(())
+                }
+            };
+            if let Err(e) = result {
+                log::error!("{e}");
+            }
+        }
+
+        let smoke = self.draw_editor(args, preview);
+        self.draw_output(args, smoke.is_some());
+
+        if had_actions {
+            self.editor_window.window.request_redraw();
+        }
+        smoke
+    }
+
+    fn run_editor_ui(&mut self) -> (Vec<EditorAction>, egui::Rect) {
+        let monitor_names: Vec<String> = self.monitors.iter().map(monitor_label).collect();
+        let sources: Vec<SourceChoice> = self
+            .inputs
+            .pipewire_sources()
+            .into_iter()
+            .map(|s| SourceChoice {
+                name: s.name,
+                description: s.description,
+            })
+            .collect();
+        let output_aspect = self
+            .output
+            .as_ref()
+            .map(|o| o.window.window.inner_size())
+            .filter(|s| s.width > 0 && s.height > 0)
+            .map_or(16.0 / 9.0, |s| s.width as f32 / s.height as f32);
         let info = EditorInfo {
             can_undo: self.history.can_undo(),
             can_redo: self.history.can_redo(),
             status: &self.status,
+            pipewire_sources: &sources,
+            monitors: &monitor_names,
+            output_monitor: self.output.as_ref().map(|o| o.monitor),
+            output_aspect,
         };
-        let mut actions = Vec::new();
-        let mut preview = egui::Rect::NOTHING;
-        self.egui.run(&self.window.window, |ui| {
-            (actions, preview) = self.editor.show(ui, &self.project, &info);
+        let mut result = (Vec::new(), egui::Rect::NOTHING);
+        self.egui.run(&self.editor_window.window, |ui| {
+            result = self.editor.show(ui, &self.project, &info);
         });
-        let changed = !actions.is_empty();
-        self.apply(actions);
+        result
+    }
 
-        let size = self.window.window.inner_size();
+    /// Draws and presents the editor window. Returns the smoke-test result
+    /// if this is the frame that decides it.
+    fn draw_editor(&mut self, args: &Args, preview: egui::Rect) -> Option<bool> {
+        self.gl.make_current(&self.editor_window);
+        let size = self.editor_window.window.inner_size();
         let ppp = self.egui.egui_ctx.pixels_per_point();
         let viewport = Viewport {
             x: (preview.min.x * ppp).round() as i32,
@@ -221,37 +456,51 @@ impl Running {
 
         // SAFETY: our context is current on this thread.
         unsafe {
-            self.gl
+            self.glow
                 .viewport(0, 0, size.width as i32, size.height as i32);
-            self.gl.clear_color(0.1, 0.1, 0.1, 1.0);
-            self.gl.clear(glow::COLOR_BUFFER_BIT);
+            self.glow.clear_color(0.1, 0.1, 0.1, 1.0);
+            self.glow.clear(glow::COLOR_BUFFER_BIT);
         }
-        self.renderer.draw(&self.gl, &self.project, viewport);
-        self.frames += 1;
+        self.renderer.draw(&self.glow, &self.project, viewport);
+        self.frames_drawn += 1;
 
-        let smoke = args
-            .smoke_frames
-            .filter(|&n| self.frames >= n)
-            .map(|_| centre_pixel_lit(&self.gl, viewport));
+        let ready = args.smoke_frames.is_some_and(|n| self.frames_drawn >= n)
+            && (args.pipewire.is_none() || self.video_frames > 0);
+        let smoke = ready.then(|| centre_pixel_lit(&self.glow, viewport));
 
-        self.egui.paint(&self.window.window);
+        self.egui.paint(&self.editor_window.window);
         if smoke.is_some()
             && let Some(path) = &args.dump_frame
         {
-            match save_frame(&self.gl, size.width, size.height, path) {
-                Ok(()) => log::info!("saved frame to {}", path.display()),
-                Err(e) => log::error!("could not save frame to {}: {e}", path.display()),
-            }
+            dump(&self.glow, size.width, size.height, path);
         }
-        self.window.swap_buffers();
-
-        if changed {
-            self.window.window.request_redraw();
-        }
+        self.gl.swap_buffers(&self.editor_window);
         smoke
     }
 
-    fn apply(&mut self, actions: Vec<EditorAction>) {
+    fn draw_output(&mut self, args: &Args, last_smoke_frame: bool) {
+        let Some(output) = &self.output else { return };
+        if !self.gl.make_current(&output.window) {
+            return;
+        }
+        let size = output.window.window.inner_size();
+        let viewport = Viewport {
+            x: 0,
+            y: 0,
+            width: size.width as i32,
+            height: size.height as i32,
+        };
+        self.renderer.draw(&self.glow, &self.project, viewport);
+        if last_smoke_frame && let Some(path) = &args.dump_frame {
+            dump(&self.glow, size.width, size.height, &output_dump_path(path));
+        }
+        self.gl.swap_buffers(&output.window);
+        self.gl.make_current(&self.editor_window);
+    }
+
+    /// Applies project actions and returns the output actions for the caller.
+    fn apply(&mut self, actions: Vec<EditorAction>) -> Vec<EditorAction> {
+        let mut deferred = Vec::new();
         for action in actions {
             let result = match action {
                 EditorAction::Apply(cmd) => self.history.apply(&mut self.project, cmd),
@@ -264,16 +513,46 @@ impl Running {
                     self.history.redo(&mut self.project);
                     Ok(())
                 }
+                a @ (EditorAction::OpenOutput(_) | EditorAction::CloseOutput) => {
+                    deferred.push(a);
+                    Ok(())
+                }
             };
             if let Err(e) = result {
                 log::warn!("command rejected: {e}");
             }
         }
+        deferred
     }
 }
 
-/// Reads the pixel at the centre of `viewport` and reports whether anything
-/// was drawn there. The default project has a surface over the centre.
+fn load_project(path: &Path) -> Result<Project, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("could not read {}: {e}", path.display()))?;
+    serde_json::from_str(&text)
+        .map_err(|e| format!("{} is not a valid project: {e}", path.display()))
+}
+
+fn monitor_label(m: &MonitorHandle) -> String {
+    let size = m.size();
+    format!(
+        "{} ({}×{})",
+        m.name().unwrap_or_else(|| "unnamed".into()),
+        size.width,
+        size.height
+    )
+}
+
+fn output_dump_path(path: &Path) -> PathBuf {
+    let stem = path
+        .file_stem()
+        .map_or_else(|| "frame".into(), |s| s.to_string_lossy());
+    path.with_file_name(format!("{stem}-output.png"))
+}
+
+/// Reads the pixel at the centre of `viewport` and reports whether something
+/// bright was drawn there. The "no signal" fill is deliberately darker than
+/// the threshold, so a source that never delivered a frame fails.
 fn centre_pixel_lit(gl: &glow::Context, viewport: Viewport) -> bool {
     let mut px = [0u8; 4];
     // SAFETY: reads one RGBA8 pixel into a 4-byte buffer on a current context.
@@ -289,15 +568,22 @@ fn centre_pixel_lit(gl: &glow::Context, viewport: Viewport) -> bool {
         );
     }
     log::info!("preview centre pixel: {px:?}");
-    px[..3].iter().any(|&c| c > 20)
+    px[..3].iter().any(|&c| c > 60)
 }
 
-/// Reads the whole back buffer and writes it as an RGB PNG.
+fn dump(gl: &glow::Context, width: u32, height: u32, path: &Path) {
+    match save_frame(gl, width, height, path) {
+        Ok(()) => log::info!("saved frame to {}", path.display()),
+        Err(e) => log::error!("could not save frame to {}: {e}", path.display()),
+    }
+}
+
+/// Reads the whole back buffer of the current surface and writes it as an RGB PNG.
 fn save_frame(
     gl: &glow::Context,
     width: u32,
     height: u32,
-    path: &std::path::Path,
+    path: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (w, h) = (width as usize, height as usize);
     let mut rgba = vec![0u8; w * h * 4];
@@ -322,13 +608,23 @@ fn save_frame(
             rgb.extend_from_slice(&px[..3]);
         }
     }
-    let mut encoder = png::Encoder::new(
-        std::io::BufWriter::new(std::fs::File::create(path)?),
-        width,
-        height,
-    );
+    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
+    let mut encoder = png::Encoder::new(file, width, height);
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.write_header()?.write_image_data(&rgb)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_dump_path_adds_suffix() {
+        assert_eq!(
+            output_dump_path(Path::new("out/frame.png")),
+            Path::new("out/frame-output.png")
+        );
+    }
 }
