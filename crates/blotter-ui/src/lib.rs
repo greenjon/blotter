@@ -72,6 +72,10 @@ pub struct Editor {
     edit_mode: EditMode,
     /// Index of the selected mask on the selected surface.
     selected_mask: usize,
+    /// While a drag that started inside the selected input region moves it:
+    /// the region and pointer position when the drag started. Decided at
+    /// the start, since the region moves away from the press point.
+    moving_input: Option<([Vec2; 4], Pos2)>,
 }
 
 /// Which handles the selected surface shows besides its corners.
@@ -498,12 +502,22 @@ impl Editor {
         {
             self.selected = Some(s.id);
         }
-        if background.dragged()
-            && let Some(start) = ui.input(|i| i.pointer.press_origin())
-            && inside_quad(selected.input.map(to_screen), start)
+        if background.drag_started() {
+            self.moving_input = ui
+                .input(|i| i.pointer.press_origin())
+                .filter(|&start| inside_quad(selected.input.map(to_screen), start))
+                .map(|start| (selected.input, start));
+        }
+        if !background.dragged() {
+            self.moving_input = None;
+        }
+        if let Some((start_input, start)) = self.moving_input
+            && let Some(pos) = background.interact_pointer_pos()
         {
-            let d = background.drag_delta() / rect.size();
-            let input = shift_inside_unit(selected.input, Vec2::new(d.x, d.y));
+            // From the drag's start, so the region stays under the pointer
+            // even after it has been held back at the source's edge.
+            let d = (pos - start) / rect.size();
+            let input = shift_inside_unit(start_input, Vec2::new(d.x, d.y));
             if input != selected.input {
                 let cmd = Command::SetInput {
                     id: selected.id,
