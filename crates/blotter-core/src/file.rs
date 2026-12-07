@@ -117,7 +117,17 @@ mod tests {
         let id = p.surfaces[1].id;
         let source = Source::PipeWire { node: "cam".into() };
         Command::SetSource { id, source }.apply(&mut p).unwrap();
+        let when_lost = crate::WhenLost::Show(Source::Solid { color: [1, 2, 3] });
+        Command::SetWhenLost { id, when_lost }
+            .apply(&mut p)
+            .unwrap();
         p
+    }
+
+    #[test]
+    fn when_lost_is_left_out_unless_set() {
+        let json = to_json(&sample());
+        assert_eq!(json.matches("when_lost").count(), 1);
     }
 
     #[test]

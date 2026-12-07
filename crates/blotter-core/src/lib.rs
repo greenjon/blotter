@@ -19,6 +19,7 @@ pub use geom::{Homography, UNIT_SQUARE, Vec2, is_convex_quad};
 pub use mask::{MAX_FEATHER, Mask, MaskMode};
 pub use mesh::{Interpolation, MAX_POINTS, Mesh};
 pub use model::{
-    BlendMode, ColorAdjust, Playback, Project, Source, Surface, SurfaceId, file_candidates,
+    BlendMode, ColorAdjust, Playback, Project, Source, Surface, SurfaceId, WhenLost,
+    file_candidates,
 };
 pub use scene::{Look, Looks, Scene, SceneId, SceneSettings, capture_looks};

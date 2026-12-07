@@ -104,8 +104,10 @@ pub enum InputKey {
 #[derive(Default)]
 struct State {
     pipewire_sources: Vec<SourceInfo>,
+    /// Connected to the PipeWire daemon.
+    pipewire_running: bool,
     frames: HashMap<InputKey, VideoFrame>,
-    /// Why a file source has no picture.
+    /// Why a source has no picture.
     errors: HashMap<InputKey, String>,
 }
 
@@ -124,8 +126,13 @@ impl Shared {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Hands over a new frame. A frame means the source works again, so it
+    /// clears the source's error.
     pub(crate) fn publish_frame(&self, key: InputKey, frame: VideoFrame) {
-        self.lock().frames.insert(key, frame);
+        let mut state = self.lock();
+        state.errors.remove(&key);
+        state.frames.insert(key, frame);
+        drop(state);
         (self.wake)();
     }
 
@@ -140,6 +147,12 @@ impl Shared {
         if changed {
             (self.wake)();
         }
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn set_pipewire_running(&self, running: bool) {
+        self.lock().pipewire_running = running;
+        (self.wake)();
     }
 
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -184,6 +197,12 @@ impl Inputs {
         }
     }
 
+    /// Whether PipeWire is running and connected. Always false on other
+    /// platforms.
+    pub fn pipewire_running(&self) -> bool {
+        self.shared.lock().pipewire_running
+    }
+
     /// PipeWire video sources currently on the graph. Empty on other platforms.
     pub fn pipewire_sources(&self) -> Vec<SourceInfo> {
         self.shared.lock().pipewire_sources.clone()
@@ -218,7 +237,8 @@ impl Inputs {
         self.videos.restart();
     }
 
-    /// Why a file source has no picture (missing, unreadable, unsupported).
+    /// Why a source has no picture (missing, unreadable, unsupported, a
+    /// PipeWire stream error). Cleared by the next frame.
     pub fn error(&self, key: &InputKey) -> Option<String> {
         self.shared.lock().errors.get(key).cloned()
     }

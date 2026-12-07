@@ -2,7 +2,9 @@
 //!
 //! One thread runs a PipeWire main loop. It watches the registry for
 //! `Video/Source` nodes and keeps one input stream open for each source that
-//! is both wanted and present.
+//! is both wanted and present. If the daemon is not running (Blotter
+//! started first at boot) or restarts, it connects again within seconds,
+//! and streams reopen as their sources reappear.
 //!
 //! **Safety rule:** a stream is only ever connected to a named target that is
 //! on the graph, with fallback disabled. A stream with no target, or with a
@@ -10,10 +12,11 @@
 //! default video source, which is usually a camera.
 
 use crate::pack_rows;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use pipewire as pw;
 use pw::spa;
@@ -120,6 +123,115 @@ impl Graph {
     }
 }
 
+/// How often to try to reach PipeWire while it is not running.
+const RECONNECT: Duration = Duration::from_secs(2);
+
+/// A connection to the PipeWire daemon and what is known through it.
+struct Session {
+    graph: Rc<RefCell<Graph>>,
+    _core_listener: pw::core::Listener,
+    _registry_listener: pw::registry::Listener,
+    _registry: pw::registry::RegistryRc,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // Close streams before the core goes away.
+        self.graph.borrow_mut().streams.clear();
+    }
+}
+
+impl Session {
+    /// Connects to the daemon and starts following its video sources.
+    /// `disconnected` is set when the daemon goes away.
+    fn connect(
+        context: &pw::context::ContextRc,
+        shared: &Shared,
+        wanted: BTreeSet<String>,
+        disconnected: &Rc<Cell<bool>>,
+    ) -> Result<Self, pw::Error> {
+        let core = context.connect_rc(None)?;
+        let registry = core.get_registry_rc()?;
+        let graph = Rc::new(RefCell::new(Graph {
+            core: core.clone(),
+            shared: shared.clone(),
+            sources: HashMap::new(),
+            wanted,
+            streams: HashMap::new(),
+        }));
+
+        let core_listener = core
+            .add_listener_local()
+            .error({
+                let disconnected = disconnected.clone();
+                move |id, _seq, res, message| {
+                    if id == pw::core::PW_ID_CORE && res == -EPIPE {
+                        log::warn!("PipeWire: lost the connection ({message})");
+                        disconnected.set(true);
+                    } else {
+                        log::debug!("PipeWire: error on {id}: {message} ({res})");
+                    }
+                }
+            })
+            .register();
+
+        let registry_listener = registry
+            .add_listener_local()
+            .global({
+                let graph = graph.clone();
+                move |obj| {
+                    if obj.type_ != ObjectType::Node {
+                        return;
+                    }
+                    let Some(props) = obj.props else { return };
+                    if props.get("media.class") != Some("Video/Source") {
+                        return;
+                    }
+                    let Some(name) = props.get("node.name") else {
+                        return;
+                    };
+                    let description = props
+                        .get("node.description")
+                        .or_else(|| props.get("node.nick"))
+                        .unwrap_or(name);
+                    let source = SourceInfo {
+                        name: name.to_owned(),
+                        description: description.to_owned(),
+                    };
+                    log::debug!("PipeWire: video source appeared: {source:?}");
+                    let mut g = graph.borrow_mut();
+                    g.sources.insert(obj.id, source);
+                    g.publish_sources();
+                    g.reconcile();
+                }
+            })
+            .global_remove({
+                let graph = graph.clone();
+                move |id| {
+                    let mut g = graph.borrow_mut();
+                    if g.sources.remove(&id).is_some() {
+                        g.publish_sources();
+                        g.reconcile();
+                    }
+                }
+            })
+            .register();
+
+        Ok(Self {
+            graph,
+            _core_listener: core_listener,
+            _registry_listener: registry_listener,
+            _registry: registry,
+        })
+    }
+}
+
+/// `EPIPE` (Linux), which PipeWire reports when the daemon goes away.
+const EPIPE: i32 = 32;
+
+/// Runs the PipeWire thread: keeps a connection to the daemon, connecting
+/// again whenever it is not running (not started yet at boot, or
+/// restarted).
 fn run(
     shared: Shared,
     rx: pw::channel::Receiver<Msg>,
@@ -128,77 +240,63 @@ fn run(
     pw::init();
     let mainloop = pw::main_loop::MainLoopRc::new(None)?;
     let context = pw::context::ContextRc::new(&mainloop, None)?;
-    let core = context.connect_rc(None)?;
-    let registry = core.get_registry_rc()?;
     let _ = ready.send(Ok(()));
 
-    let graph = Rc::new(RefCell::new(Graph {
-        core: core.clone(),
-        shared,
-        sources: HashMap::new(),
-        wanted: BTreeSet::new(),
-        streams: HashMap::new(),
-    }));
-
-    let _registry_listener = registry
-        .add_listener_local()
-        .global({
-            let graph = graph.clone();
-            move |obj| {
-                if obj.type_ != ObjectType::Node {
-                    return;
-                }
-                let Some(props) = obj.props else { return };
-                if props.get("media.class") != Some("Video/Source") {
-                    return;
-                }
-                let Some(name) = props.get("node.name") else {
-                    return;
-                };
-                let description = props
-                    .get("node.description")
-                    .or_else(|| props.get("node.nick"))
-                    .unwrap_or(name);
-                let source = SourceInfo {
-                    name: name.to_owned(),
-                    description: description.to_owned(),
-                };
-                log::debug!("PipeWire: video source appeared: {source:?}");
-                let mut g = graph.borrow_mut();
-                g.sources.insert(obj.id, source);
-                g.publish_sources();
-                g.reconcile();
-            }
-        })
-        .global_remove({
-            let graph = graph.clone();
-            move |id| {
-                let mut g = graph.borrow_mut();
-                if g.sources.remove(&id).is_some() {
-                    g.publish_sources();
-                    g.reconcile();
-                }
-            }
-        })
-        .register();
+    let wanted: Rc<RefCell<BTreeSet<String>>> = Rc::default();
+    let session: Rc<RefCell<Option<Session>>> = Rc::default();
+    let disconnected = Rc::new(Cell::new(false));
 
     let _rx = rx.attach(mainloop.loop_(), {
-        let graph = graph.clone();
         let mainloop = mainloop.clone();
+        let wanted = wanted.clone();
+        let session = session.clone();
         move |msg| match msg {
             Msg::SetWanted(names) => {
-                let mut g = graph.borrow_mut();
-                g.wanted = names;
-                g.reconcile();
+                wanted.replace(names.clone());
+                if let Some(s) = session.borrow().as_ref() {
+                    let mut g = s.graph.borrow_mut();
+                    g.wanted = names;
+                    g.reconcile();
+                }
             }
             Msg::Quit => mainloop.quit(),
         }
     });
 
+    let warned = Cell::new(false);
+    let timer = mainloop.loop_().add_timer({
+        let session = session.clone();
+        let disconnected = disconnected.clone();
+        let shared = shared.clone();
+        move |_| {
+            if disconnected.replace(false) {
+                session.replace(None);
+                shared.set_pipewire_running(false);
+                shared.set_pipewire_sources(Vec::new());
+            }
+            if session.borrow().is_some() {
+                return;
+            }
+            match Session::connect(&context, &shared, wanted.borrow().clone(), &disconnected) {
+                Ok(s) => {
+                    log::info!("PipeWire: connected");
+                    warned.set(false);
+                    session.replace(Some(s));
+                    shared.set_pipewire_running(true);
+                }
+                Err(e) if !warned.replace(true) => {
+                    log::warn!("PipeWire is not running ({e}); trying again every {RECONNECT:?}");
+                }
+                Err(_) => {}
+            }
+        }
+    });
+    // Connect at once, then check every couple of seconds.
+    let _ = timer.update_timer(Some(Duration::from_millis(1)), Some(RECONNECT));
+
     mainloop.run();
 
-    // Close streams before the core goes away.
-    graph.borrow_mut().streams.clear();
+    session.replace(None);
     Ok(())
 }
 
@@ -233,8 +331,14 @@ fn open_stream(
         .add_local_listener_with_user_data(data)
         .state_changed(|_, d, old, new| {
             log::debug!("PipeWire: {} stream {old:?} -> {new:?}", d.source);
-            if let StreamState::Error(e) = new {
-                log::error!("PipeWire: {} stream error: {e}", d.source);
+            let key = crate::InputKey::PipeWire(d.source.clone());
+            match new {
+                StreamState::Error(e) => {
+                    log::error!("PipeWire: {} stream error: {e}", d.source);
+                    d.shared.set_error(&key, Some(format!("stream error: {e}")));
+                }
+                StreamState::Streaming => d.shared.set_error(&key, None),
+                _ => {}
             }
         })
         .param_changed(|_, d, id, param| {

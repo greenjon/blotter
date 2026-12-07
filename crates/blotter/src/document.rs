@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use blotter_core::{Command, History, Project, Source, file};
-use blotter_ui::{EditorAction, MediaKind};
+use blotter_core::{History, Project, Source, WhenLost, file};
+use blotter_ui::{EditorAction, MediaKind, SourceSlot};
 
 use crate::session::SessionState;
 use crate::{Dialog, Running, UserEvent};
@@ -56,7 +56,9 @@ impl Running {
                 None => self.start_dialog(Dialog::SaveAs),
             },
             EditorAction::SaveAs => self.start_dialog(Dialog::SaveAs),
-            EditorAction::ChooseFile(id, kind) => self.start_dialog(Dialog::Media(id, kind)),
+            EditorAction::ChooseFile(id, kind, slot) => {
+                self.start_dialog(Dialog::Media(id, kind, slot));
+            }
             _ => {}
         }
     }
@@ -78,8 +80,8 @@ impl Running {
         self.dialog_open = true;
         let mut dialog = rfd::FileDialog::new();
         dialog = match kind {
-            Dialog::Media(_, MediaKind::Image) => dialog.add_filter("Images", IMAGE_EXTENSIONS),
-            Dialog::Media(_, MediaKind::Video) => dialog
+            Dialog::Media(_, MediaKind::Image, _) => dialog.add_filter("Images", IMAGE_EXTENSIONS),
+            Dialog::Media(_, MediaKind::Video, _) => dialog
                 .add_filter("Videos", VIDEO_EXTENSIONS)
                 .add_filter("All files", &["*"]),
             _ => dialog.add_filter("Blotter project", &[file::EXTENSION]),
@@ -92,8 +94,12 @@ impl Running {
         let run = move || {
             let path = match kind {
                 Dialog::Open => dialog.set_title("Open project").pick_file(),
-                Dialog::Media(_, MediaKind::Image) => dialog.set_title("Choose image").pick_file(),
-                Dialog::Media(_, MediaKind::Video) => dialog.set_title("Choose video").pick_file(),
+                Dialog::Media(_, MediaKind::Image, _) => {
+                    dialog.set_title("Choose image").pick_file()
+                }
+                Dialog::Media(_, MediaKind::Video, _) => {
+                    dialog.set_title("Choose video").pick_file()
+                }
                 Dialog::SaveAs => dialog
                     .set_title("Save project as")
                     .set_file_name(file_name)
@@ -122,19 +128,26 @@ impl Running {
                 }
                 Err(e) => self.notify(format!("Could not open {}: {e}", path.display())),
             },
-            Dialog::Media(id, kind) => {
+            Dialog::Media(id, kind, slot) => {
+                let current = self.project.surface(id).and_then(|s| match slot {
+                    SourceSlot::Main => Some(&s.source),
+                    SourceSlot::Fallback => match &s.when_lost {
+                        WhenLost::Show(other) => Some(other),
+                        _ => None,
+                    },
+                });
                 let source = match kind {
                     MediaKind::Image => Source::Image { path },
                     MediaKind::Video => Source::Video {
                         path,
                         // Keep the playback settings when changing file.
-                        playback: match self.project.surface(id).map(|s| &s.source) {
+                        playback: match current {
                             Some(Source::Video { playback, .. }) => *playback,
                             _ => Default::default(),
                         },
                     },
                 };
-                let rest = self.apply(vec![EditorAction::Apply(Command::SetSource { id, source })]);
+                let rest = self.apply(vec![EditorAction::Apply(slot.command(id, source))]);
                 debug_assert!(rest.is_empty());
             }
             Dialog::SaveAs => {

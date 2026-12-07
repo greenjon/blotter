@@ -4,7 +4,7 @@
 use blotter_core::{
     BlendMode, ColorAdjust, Command, ControlAction, DEFAULT_OSC_PORT, Homography, Interpolation,
     MAX_FEATHER, MAX_POINTS, Mask, MaskMode, Mesh, Playback, Project, SceneId, SceneSettings,
-    Source, Surface, SurfaceId, UNIT_SQUARE, Vec2,
+    Source, Surface, SurfaceId, UNIT_SQUARE, Vec2, WhenLost,
 };
 use egui::{Color32, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Sense, Stroke};
 
@@ -30,8 +30,9 @@ pub enum EditorAction {
     Open,
     Save,
     SaveAs,
-    /// Ask for a media file to show on this surface.
-    ChooseFile(SurfaceId, MediaKind),
+    /// Ask for a media file to show on this surface, as its source or as
+    /// what it shows while that is lost.
+    ChooseFile(SurfaceId, MediaKind, SourceSlot),
     /// Enter (`true`) or leave show mode (already confirmed).
     SetShowMode(bool),
     /// Change to this scene, with the project's fade.
@@ -46,6 +47,40 @@ pub enum EditorAction {
     LearnMidi(Option<ControlAction>),
     /// Restart every video from its start point, together.
     RestartVideos,
+}
+
+/// Which of a surface's sources is being chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceSlot {
+    /// What it shows.
+    Main,
+    /// What it shows while the main source is lost.
+    Fallback,
+}
+
+impl SourceSlot {
+    /// The command that makes `source` this slot's source.
+    pub fn command(self, id: SurfaceId, source: Source) -> Command {
+        match self {
+            Self::Main => Command::SetSource { id, source },
+            Self::Fallback => Command::SetWhenLost {
+                id,
+                when_lost: WhenLost::Show(source),
+            },
+        }
+    }
+}
+
+/// Whether a source is delivering pictures.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SourceStatus {
+    /// Built in, or delivering pictures.
+    Live,
+    /// Opening: no picture yet.
+    Starting,
+    /// Missing, failed or gone away, and why. The surface shows what its
+    /// "when lost" setting says.
+    Lost(String),
 }
 
 /// The kinds of media file a surface can show.
@@ -82,8 +117,8 @@ pub struct EditorInfo<'a> {
     pub dirty: bool,
     /// A message for the user, such as a failed save.
     pub notice: Option<&'a str>,
-    /// Why a source shows nothing, such as a missing image file.
-    pub source_problem: &'a dyn Fn(&Source) -> Option<String>,
+    /// Whether a source is delivering pictures, and if not, why.
+    pub source_status: &'a dyn Fn(&Source) -> SourceStatus,
     /// Width and height in pixels of a source's image, if it has one yet.
     pub source_size: &'a dyn Fn(&Source) -> Option<[f32; 2]>,
     /// Show mode: the mapping can't be edited, only how surfaces look.
@@ -508,6 +543,11 @@ impl Editor {
                     actions.push(EditorAction::Apply(Command::SetVisible { id, visible }));
                 }
                 let in_group = self.group.contains(&id);
+                let status = s
+                    .source
+                    .can_be_lost()
+                    .then(|| (info.source_status)(&s.source));
+                status_dot(ui, status.as_ref());
                 let r = ui
                     .selectable_label(self.selected == Some(id) || in_group, &s.name)
                     .on_hover_text("Ctrl-click (⌘-click) to select several");
@@ -909,7 +949,8 @@ impl Editor {
                 actions.push(EditorAction::Apply(Command::SetBlend { id, blend }));
             }
             color_controls(ui, s, actions);
-            source_picker(ui, id, &s.source, info, actions);
+            source_picker(ui, id, &s.source, SourceSlot::Main, info, actions);
+            when_lost_controls(ui, s, info, actions);
             if self.show_mode {
                 return;
             }
@@ -2132,13 +2173,83 @@ fn format_duration(secs: f32) -> String {
 /// The colour a surface gets when switched to a solid colour.
 const DEFAULT_SOLID: [u8; 3] = [255, 255, 255];
 
+/// A small coloured dot: green live, amber starting, red lost. Built-in
+/// sources get an empty space of the same width, so names line up.
+fn status_dot(ui: &mut egui::Ui, status: Option<&SourceStatus>) {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+    let Some(status) = status else { return };
+    let (color, text) = match status {
+        SourceStatus::Live => (Color32::from_rgb(60, 190, 90), "Live".to_owned()),
+        SourceStatus::Starting => (Color32::from_rgb(230, 170, 40), "Starting".to_owned()),
+        SourceStatus::Lost(why) => (Color32::from_rgb(230, 60, 50), format!("Lost: {why}")),
+    };
+    ui.painter().circle_filled(rect.center(), 4.0, color);
+    response.on_hover_text(text);
+}
+
+/// The status of a live source, and what to show while it is lost.
+fn when_lost_controls(
+    ui: &mut egui::Ui,
+    s: &Surface,
+    info: &EditorInfo,
+    actions: &mut Vec<EditorAction>,
+) {
+    if !s.source.can_be_lost() {
+        return;
+    }
+    let id = s.id;
+    let status = (info.source_status)(&s.source);
+    ui.horizontal(|ui| {
+        status_dot(ui, Some(&status));
+        match &status {
+            SourceStatus::Live => ui.label("Live"),
+            SourceStatus::Starting => ui.label("Starting…"),
+            SourceStatus::Lost(why) => ui.colored_label(ui.visuals().warn_fg_color, why),
+        };
+    });
+    let label = |w: &WhenLost| match w {
+        WhenLost::Hold => "Hold last picture",
+        WhenLost::Black => "Black",
+        WhenLost::Show(_) => "Another source",
+    };
+    let mut chosen = None;
+    egui::ComboBox::new(("when lost", id), "When lost")
+        .selected_text(label(&s.when_lost))
+        .show_ui(ui, |ui| {
+            for option in [
+                WhenLost::Hold,
+                WhenLost::Black,
+                WhenLost::Show(Source::Solid {
+                    color: DEFAULT_SOLID,
+                }),
+            ] {
+                let same = std::mem::discriminant(&option) == std::mem::discriminant(&s.when_lost);
+                if ui.selectable_label(same, label(&option)).clicked() && !same {
+                    chosen = Some(option);
+                }
+            }
+        })
+        .response
+        .on_hover_text("What the surface shows while its source is missing or has gone away");
+    if let Some(when_lost) = chosen {
+        actions.push(EditorAction::Apply(Command::SetWhenLost { id, when_lost }));
+    }
+    if let WhenLost::Show(fallback) = &s.when_lost {
+        ui.indent(("fallback", id), |ui| {
+            source_picker(ui, id, fallback, SourceSlot::Fallback, info, actions);
+        });
+    }
+}
+
 fn source_picker(
     ui: &mut egui::Ui,
     id: SurfaceId,
     current: &Source,
+    slot: SourceSlot,
     info: &EditorInfo,
     actions: &mut Vec<EditorAction>,
 ) {
+    let main = slot == SourceSlot::Main;
     let pipewire = info.pipewire_sources;
     let label = match current {
         Source::TestPattern => "Test pattern".to_owned(),
@@ -2154,7 +2265,7 @@ fn source_picker(
         },
     };
     let mut chosen = None;
-    let combo = egui::ComboBox::from_label("Source")
+    let combo = egui::ComboBox::new((id, main), if main { "Source" } else { "Instead" })
         .selected_text(label)
         .show_ui(ui, |ui| {
             if ui
@@ -2178,11 +2289,11 @@ fn source_picker(
             }
             let image = matches!(current, Source::Image { .. });
             if ui.selectable_label(image, "Image file…").clicked() {
-                actions.push(EditorAction::ChooseFile(id, MediaKind::Image));
+                actions.push(EditorAction::ChooseFile(id, MediaKind::Image, slot));
             }
             let video = matches!(current, Source::Video { .. });
             if ui.selectable_label(video, "Video file…").clicked() {
-                actions.push(EditorAction::ChooseFile(id, MediaKind::Video));
+                actions.push(EditorAction::ChooseFile(id, MediaKind::Video, slot));
             }
             if !pipewire.is_empty() {
                 ui.separator();
@@ -2204,7 +2315,7 @@ fn source_picker(
         combo.response.on_hover_text(path.display().to_string());
     }
     if let Some(source) = chosen.filter(|s| s != current) {
-        actions.push(EditorAction::Apply(Command::SetSource { id, source }));
+        actions.push(EditorAction::Apply(slot.command(id, source)));
     }
     match current {
         Source::Solid { color } => {
@@ -2212,24 +2323,25 @@ fn source_picker(
                 let mut rgb = *color;
                 if ui.color_edit_button_srgb(&mut rgb).changed() {
                     let source = Source::Solid { color: rgb };
-                    actions.push(EditorAction::Continue(Command::SetSource { id, source }));
+                    actions.push(EditorAction::Continue(slot.command(id, source)));
                 }
                 ui.label("Colour");
             });
         }
         Source::Image { .. } if ui.button("Choose another image…").clicked() => {
-            actions.push(EditorAction::ChooseFile(id, MediaKind::Image));
+            actions.push(EditorAction::ChooseFile(id, MediaKind::Image, slot));
         }
         Source::Video { path, playback } => {
             if ui.button("Choose another video…").clicked() {
-                actions.push(EditorAction::ChooseFile(id, MediaKind::Video));
+                actions.push(EditorAction::ChooseFile(id, MediaKind::Video, slot));
             }
-            playback_controls(ui, id, path, playback, actions);
+            playback_controls(ui, id, slot, path, playback, actions);
         }
         _ => {}
     }
-    if let Some(problem) = (info.source_problem)(current) {
-        ui.colored_label(ui.visuals().warn_fg_color, problem);
+    // The main source's status is shown with "when lost".
+    if !main && let SourceStatus::Lost(why) = (info.source_status)(current) {
+        ui.colored_label(ui.visuals().warn_fg_color, why);
     }
 }
 
@@ -2237,16 +2349,17 @@ fn source_picker(
 fn playback_controls(
     ui: &mut egui::Ui,
     id: SurfaceId,
+    slot: SourceSlot,
     path: &std::path::Path,
     current: &Playback,
     actions: &mut Vec<EditorAction>,
 ) {
-    let set = |playback: Playback| Command::SetSource {
-        id,
-        source: Source::Video {
+    let set = |playback: Playback| {
+        let source = Source::Video {
             path: path.to_owned(),
             playback: playback.clamped(),
-        },
+        };
+        slot.command(id, source)
     };
     let title = if current.is_default() {
         "Playback"
@@ -2254,7 +2367,7 @@ fn playback_controls(
         "Playback (changed)"
     };
     egui::CollapsingHeader::new(title)
-        .id_salt(("playback", id))
+        .id_salt(("playback", id, slot == SourceSlot::Main))
         .show(ui, |ui| {
             ui.spacing_mut().slider_width = 90.0;
             let mut p = *current;

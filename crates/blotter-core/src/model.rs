@@ -36,6 +36,33 @@ pub enum Source {
     // Planned: Syphon, Spout, Ndi.
 }
 
+impl Source {
+    /// Live sources (PipeWire, files) can be missing or drop out; the
+    /// built-in ones are always there.
+    pub fn can_be_lost(&self) -> bool {
+        !matches!(self, Self::TestPattern | Self::Grid | Self::Solid { .. })
+    }
+}
+
+/// What a surface shows while its source is lost: a PipeWire source that
+/// went away, or a file that is missing or failed to play.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum WhenLost {
+    /// Keep the last picture it had.
+    #[default]
+    Hold,
+    /// Black (masks and opacity still apply).
+    Black,
+    /// Another source until it comes back.
+    Show(Source),
+}
+
+impl WhenLost {
+    pub fn is_default(&self) -> bool {
+        *self == Self::Hold
+    }
+}
+
 /// How a video file plays.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -152,6 +179,9 @@ pub struct Surface {
     /// adjustable for live use.
     #[serde(default)]
     pub locked: bool,
+    /// What to show while the source is lost.
+    #[serde(default, skip_serializing_if = "WhenLost::is_default")]
+    pub when_lost: WhenLost,
 }
 
 /// Colour correction, applied in this order: contrast (around mid-grey),
@@ -261,6 +291,7 @@ impl Surface {
             color: ColorAdjust::default(),
             solo: false,
             locked: false,
+            when_lost: WhenLost::Hold,
         }
     }
 

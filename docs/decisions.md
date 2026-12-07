@@ -333,6 +333,31 @@ blotter         the binary: windows, event loop, mode selection
 - The video thread is joined on exit: GStreamer threads still seeking
   while the process exits crashed it.
 
+### Robust inputs
+
+- Every live source has a status: live (delivering pictures), starting
+  (no picture yet) or lost, with the reason. It shows as a dot in the
+  surface list and next to the source. Lost means: PipeWire not running,
+  the node not on the graph, a stream error, a file missing, or a file
+  that failed to play. A stalled source is not detected: a screen capture
+  of a still screen legitimately sends nothing for minutes.
+- An error is cleared by the next frame, not by a retry starting, so a
+  retry that fails again does not flicker between the fallback and the
+  stale picture.
+- Each surface chooses what it shows while lost: the last picture (the
+  default, and the old behaviour), black, or another source (any source,
+  file or live). The fallback goes through the surface's masks, colour
+  and input region like the real source, and is kept loaded all the time
+  so it is there the moment it is needed. It is a surface setting, not
+  part of scenes' looks, and can be changed in show mode.
+- Reconnection: the PipeWire thread no longer gives up when the daemon
+  is not running at start (an autostarted Blotter can win the race at
+  boot) and reconnects within 2 s when it restarts; streams reopen as
+  sources reappear. Video files that failed are tried again every 10 s
+  as well as when they change on disk. Images were already polled.
+- Losses and recoveries are logged at warn/info, the record of an
+  unattended night.
+
 ## Video input
 
 ### PipeWire (implemented)

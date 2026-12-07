@@ -18,7 +18,7 @@ use blotter_core::{
 };
 use blotter_input::{InputKey, Inputs, PlaybackSettings, WantedFiles, WantedVideos};
 use blotter_render::{FrameRef, Outline, Renderer, View, Viewport, source_key};
-use blotter_ui::{Editor, EditorAction, EditorInfo, SourceChoice};
+use blotter_ui::{Editor, EditorAction, EditorInfo, SourceChoice, SourceStatus};
 use glow::HasContext;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -74,6 +74,45 @@ fn main() {
     std::process::exit(app.exit_code);
 }
 
+/// Whether a source is delivering pictures. `present` says whether a
+/// PipeWire node is on the graph.
+fn source_status(
+    inputs: &Inputs,
+    renderer: &Renderer,
+    source: &Source,
+    present: &dyn Fn(&str) -> bool,
+) -> SourceStatus {
+    let Some(key) = source_key(source) else {
+        return SourceStatus::Live;
+    };
+    let input = match source {
+        Source::PipeWire { node } => {
+            if !inputs.pipewire_running() {
+                let why = if cfg!(target_os = "linux") {
+                    "PipeWire is not running"
+                } else {
+                    "PipeWire is only on Linux"
+                };
+                return SourceStatus::Lost(why.into());
+            }
+            if !present(node) {
+                return SourceStatus::Lost(format!("{node} is not running"));
+            }
+            InputKey::PipeWire(node.clone())
+        }
+        Source::Image { path } => InputKey::Image(path.clone()),
+        Source::Video { path, .. } => InputKey::Video(path.clone()),
+        _ => return SourceStatus::Live,
+    };
+    if let Some(why) = inputs.error(&input) {
+        SourceStatus::Lost(why)
+    } else if renderer.has_source(&key) {
+        SourceStatus::Live
+    } else {
+        SourceStatus::Starting
+    }
+}
+
 /// Points GStreamer at the plugins shipped next to the executable, if
 /// there are any (the Windows package bundles them), so no installed
 /// GStreamer is needed and none is mixed in. Returns the plugin folder.
@@ -123,7 +162,7 @@ enum Dialog {
     Open,
     SaveAs,
     /// Choose a media file for this surface.
-    Media(SurfaceId, blotter_ui::MediaKind),
+    Media(SurfaceId, blotter_ui::MediaKind, blotter_ui::SourceSlot),
 }
 
 struct App {
@@ -159,6 +198,8 @@ struct Running {
     wanted: BTreeSet<String>,
     wanted_images: WantedFiles,
     wanted_videos: WantedVideos,
+    /// Live sources (by `source_key`) that are lost.
+    lost: BTreeSet<String>,
     frames_drawn: u64,
     video_frames: u64,
     next_repaint: Option<Instant>,
@@ -310,6 +351,7 @@ impl App {
             wanted: BTreeSet::new(),
             wanted_images: WantedFiles::new(),
             wanted_videos: WantedVideos::new(),
+            lost: BTreeSet::new(),
             frames_drawn: 0,
             video_frames: 0,
             next_repaint: None,
@@ -564,6 +606,49 @@ impl Running {
         self.project.surfaces.iter().chain(from)
     }
 
+    /// The sources of the surfaces that may be drawn, with what they show
+    /// while lost, so that is ready the moment it is needed.
+    fn shown_sources(&self) -> impl Iterator<Item = &Source> {
+        self.shown_surfaces().flat_map(|s| {
+            let fallback = match &s.when_lost {
+                blotter_core::WhenLost::Show(other) => Some(other),
+                _ => None,
+            };
+            std::iter::once(&s.source).chain(fallback)
+        })
+    }
+
+    /// Tells the renderer which sources are lost, and logs changes: the log
+    /// is what is left to read after an unattended night.
+    fn update_lost(&mut self) {
+        let present: BTreeSet<String> = self
+            .inputs
+            .pipewire_sources()
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        let is_present = |node: &str| present.contains(node);
+        let mut lost = BTreeSet::new();
+        for source in self.shown_surfaces().map(|s| &s.source) {
+            if let Some(key) = source_key(source)
+                && let SourceStatus::Lost(why) =
+                    source_status(&self.inputs, &self.renderer, source, &is_present)
+            {
+                if !self.lost.contains(&key) {
+                    log::warn!("source lost: {key}: {why}");
+                }
+                lost.insert(key);
+            }
+        }
+        for key in self.lost.difference(&lost) {
+            log::info!("source back: {key}");
+        }
+        if lost != self.lost {
+            self.renderer.set_lost_sources(lost.clone());
+            self.lost = lost;
+        }
+    }
+
     /// Recalls a scene (from the editor, a shortcut or remote control).
     fn recall_scene(&mut self, id: SceneId, fade: Option<f32>) {
         if self
@@ -744,8 +829,8 @@ impl Running {
     /// Uploads new video frames and starts or stops streams to match the project.
     fn update_inputs(&mut self) {
         let wanted: BTreeSet<String> = self
-            .shown_surfaces()
-            .filter_map(|s| match &s.source {
+            .shown_sources()
+            .filter_map(|s| match s {
                 Source::PipeWire { node } => Some(node.clone()),
                 _ => None,
             })
@@ -757,8 +842,8 @@ impl Running {
 
         let project_dir = self.project_path.as_deref().and_then(Path::parent);
         let (mut images, mut videos) = (WantedFiles::new(), WantedVideos::new());
-        for s in self.shown_surfaces() {
-            match &s.source {
+        for source in self.shown_sources() {
+            match source {
                 Source::Image { path } => {
                     images.insert(path.clone(), file_candidates(path, project_dir));
                 }
@@ -787,10 +872,7 @@ impl Running {
             self.wanted_videos = videos;
         }
 
-        let keys: BTreeSet<String> = self
-            .shown_surfaces()
-            .filter_map(|s| source_key(&s.source))
-            .collect();
+        let keys: BTreeSet<String> = self.shown_sources().filter_map(source_key).collect();
         self.renderer.retain_sources(&self.glow, &keys);
         for (input, frame) in self.inputs.take_frames() {
             let source = match input {
@@ -826,6 +908,7 @@ impl Running {
             return None;
         }
         self.update_inputs();
+        self.update_lost();
         self.sync_osc();
         let ready = self.files_ready();
         if self.live.tick(&mut self.project, Instant::now(), ready) {
@@ -924,10 +1007,10 @@ impl Running {
             project_name: &project_name,
             dirty: self.is_dirty(),
             notice: self.notice.as_deref(),
-            source_problem: &|source| match source {
-                Source::Image { path } => self.inputs.error(&InputKey::Image(path.clone())),
-                Source::Video { path, .. } => self.inputs.error(&InputKey::Video(path.clone())),
-                _ => None,
+            source_status: &|source| {
+                source_status(&self.inputs, &self.renderer, source, &|node| {
+                    sources.iter().any(|c| c.name == node)
+                })
             },
             source_size: &|source| {
                 let (w, h) = self.renderer.source_size(source)?;

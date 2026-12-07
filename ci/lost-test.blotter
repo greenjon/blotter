@@ -1,0 +1,45 @@
+{
+ "blotter_project": 1,
+ "project": {
+  "surfaces": [
+   {
+    "id": 0,
+    "name": "Lost",
+    "source": {
+     "Image": {
+      "path": "missing-on-purpose.png"
+     }
+    },
+    "corners": [
+     {
+      "x": 0.05,
+      "y": 0.05
+     },
+     {
+      "x": 0.95,
+      "y": 0.05
+     },
+     {
+      "x": 0.95,
+      "y": 0.95
+     },
+     {
+      "x": 0.05,
+      "y": 0.95
+     }
+    ],
+    "opacity": 1.0,
+    "visible": true,
+    "when_lost": {
+     "Show": {
+      "Video": {
+       "path": "video-test.webm"
+      }
+     }
+    },
+    "masks": []
+   }
+  ],
+  "next_id": 2
+ }
+}

@@ -63,7 +63,7 @@ and camera-based auto-calibration.
    projector gets bumped.
 6. ✅ **Playback controls.** Speed, in/out points, loop modes and synced starts
    for video files.
-7. **Robust inputs.** Status indicators, automatic reconnection, and a
+7. ✅ **Robust inputs.** Status indicators, automatic reconnection, and a
    choice of what to show when a source drops (last frame, black, or
    fallback source).
 

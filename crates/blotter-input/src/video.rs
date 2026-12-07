@@ -12,7 +12,8 @@
 //!
 //! One thread manages every player. Like images, missing files are looked
 //! for again every couple of seconds, and a file that failed to play is
-//! tried again when it changes on disk.
+//! tried again when it changes on disk, and every so often anyway (a
+//! glitch, or a USB stick pulled out and put back).
 
 use crate::{InputKey, Shared, WantedVideos};
 
@@ -62,6 +63,8 @@ mod imp {
 
     /// How often missing or failed files are checked again.
     const POLL: Duration = Duration::from_secs(2);
+    /// How often a file that failed to play is tried again.
+    const RETRY: Duration = Duration::from_secs(10);
     /// How often player messages (loop points, errors) are handled. Loop
     /// points are reported ahead of time, so this does not cause gaps.
     const TICK: Duration = Duration::from_millis(20);
@@ -139,8 +142,9 @@ mod imp {
 
     enum Slot {
         Playing(Player),
-        /// Not playable as it is; tried again when the file changes.
-        Failed(FileState),
+        /// Not playable as it is; tried again when the file changes, or
+        /// after [`RETRY`].
+        Failed(FileState, Instant),
     }
 
     fn run(shared: &Shared, rx: &mpsc::Receiver<Message>) {
@@ -212,7 +216,7 @@ mod imp {
                 {
                     log::warn!("video {} stopped: {e}", player.path.display());
                     shared.set_error(&InputKey::Video(key.clone()), Some(e));
-                    *slot = Slot::Failed(FileState::of(&player.path));
+                    *slot = Slot::Failed(FileState::of(&player.path), Instant::now());
                 }
             }
         }
@@ -226,7 +230,7 @@ mod imp {
             .values_mut()
             .filter_map(|s| match s {
                 Slot::Playing(p) => Some(p),
-                Slot::Failed(_) => None,
+                Slot::Failed(..) => None,
             })
             .collect();
         if players.is_empty() {
@@ -271,19 +275,25 @@ mod imp {
         };
         match slots.get(key) {
             Some(Slot::Playing(p)) if p.path == *path => return,
-            Some(Slot::Failed(f)) if *f == FileState::of(path) => return,
+            Some(Slot::Failed(f, at)) if *f == FileState::of(path) && at.elapsed() < RETRY => {
+                return;
+            }
             _ => {}
         }
         match Player::start(shared.clone(), input.clone(), path, settings, clock) {
             Ok(player) => {
+                // Any error stays until the first frame clears it, so a
+                // retry that fails again does not flicker.
                 log::info!("playing video {}", path.display());
-                shared.set_error(&input, None);
                 slots.insert(key.to_owned(), Slot::Playing(player));
             }
             Err(e) => {
                 log::warn!("could not play video {}: {e}", path.display());
                 shared.set_error(&input, Some(e));
-                slots.insert(key.to_owned(), Slot::Failed(FileState::of(path)));
+                slots.insert(
+                    key.to_owned(),
+                    Slot::Failed(FileState::of(path), Instant::now()),
+                );
             }
         }
     }

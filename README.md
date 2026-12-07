@@ -76,6 +76,15 @@ names match case-insensitively.
 | `/blotter/surface/<number or name>/visible` | 1 or 0 | |
 | `/blotter/video/restart` | | restart every video together |
 
+## Sources that drop out
+
+A dot by each surface shows whether its source is live (green), starting
+(amber) or lost (red, with the reason on hover). "When lost" under the
+source chooses what the surface shows meanwhile: the last picture, black,
+or another source such as a logo image. Blotter reconnects by itself:
+PipeWire sources come back when they reappear (or when PipeWire restarts),
+and files that failed are tried again every 10 seconds.
+
 ## Layout
 
 | Crate | Role |

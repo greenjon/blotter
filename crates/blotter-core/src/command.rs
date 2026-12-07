@@ -6,7 +6,7 @@ use crate::control::ControlSettings;
 use crate::geom::{Vec2, clamp_unit, is_convex_quad};
 use crate::mask::Mask;
 use crate::mesh::Mesh;
-use crate::model::{BlendMode, ColorAdjust, Project, Source, Surface, SurfaceId};
+use crate::model::{BlendMode, ColorAdjust, Project, Source, Surface, SurfaceId, WhenLost};
 use crate::scene::{Looks, Scene, SceneId, SceneSettings};
 
 /// A change to a [`Project`]. Every edit goes through a command, so every edit
@@ -21,7 +21,7 @@ pub enum Command {
     },
     /// Insert a complete surface at `index` (clamped). Used by undo/redo.
     InsertSurface {
-        surface: Surface,
+        surface: Box<Surface>,
         index: usize,
     },
     RemoveSurface {
@@ -122,6 +122,10 @@ pub enum Command {
         id: SurfaceId,
         source: Source,
     },
+    SetWhenLost {
+        id: SurfaceId,
+        when_lost: WhenLost,
+    },
     Rename {
         id: SurfaceId,
         name: String,
@@ -215,12 +219,12 @@ impl Command {
                 let id = surface.id;
                 project.reserve_id(id);
                 let index = index.min(project.surfaces.len());
-                project.surfaces.insert(index, surface);
+                project.surfaces.insert(index, *surface);
                 RemoveSurface { id }
             }
             RemoveSurface { id } => {
                 let index = project.index_of(id).ok_or(missing(id))?;
-                let surface = project.surfaces.remove(index);
+                let surface = Box::new(project.surfaces.remove(index));
                 InsertSurface { surface, index }
             }
             MoveSurface { id, index } => {
@@ -392,6 +396,11 @@ impl Command {
                 let old = std::mem::replace(&mut s.source, source);
                 SetSource { id, source: old }
             }
+            SetWhenLost { id, when_lost } => {
+                let s = project.surface_mut(id).ok_or(missing(id))?;
+                let old = std::mem::replace(&mut s.when_lost, when_lost);
+                SetWhenLost { id, when_lost: old }
+            }
             Rename { id, name } => {
                 let s = project.surface_mut(id).ok_or(missing(id))?;
                 let old = std::mem::replace(&mut s.name, name);
@@ -462,6 +471,7 @@ impl Command {
             | SetOpacity { .. }
             | SetVisible { .. }
             | SetSource { .. }
+            | SetWhenLost { .. }
             | CaptureScene { .. }
             | AddScene { .. }
             | RemoveScene { .. }
@@ -507,6 +517,10 @@ impl Command {
                 id,
                 source: Source::Solid { .. } | Source::Video { .. },
             } => Some((8, id.0, 0)),
+            Command::SetWhenLost {
+                id,
+                when_lost: WhenLost::Show(Source::Solid { .. } | Source::Video { .. }),
+            } => Some((15, id.0, 0)),
             Command::SetMeshPoint { id, index, .. } => Some((2, id.0, index)),
             Command::SetMesh { id, .. } => Some((3, id.0, 0)),
             Command::SetMask { id, index, .. } => Some((4, id.0, index)),

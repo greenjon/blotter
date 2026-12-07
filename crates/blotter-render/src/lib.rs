@@ -14,7 +14,8 @@ mod test_pattern;
 use std::collections::{BTreeSet, HashMap};
 
 use blotter_core::{
-    BlendMode, ColorAdjust, Homography, Mesh, Project, Source, SurfaceId, UNIT_SQUARE, Vec2,
+    BlendMode, ColorAdjust, Homography, Mesh, Project, Source, Surface, SurfaceId, UNIT_SQUARE,
+    Vec2, WhenLost,
 };
 use glow::HasContext;
 
@@ -125,6 +126,9 @@ pub struct Renderer {
     /// Shown on surfaces whose source has not delivered a frame.
     no_signal: glow::Texture,
     sources: HashMap<String, SourceTexture>,
+    /// Live sources that are lost: surfaces showing them follow their
+    /// "when lost" setting.
+    lost: BTreeSet<String>,
     u_homography: Option<glow::UniformLocation>,
     u_input: Option<glow::UniformLocation>,
     u_opacity: Option<glow::UniformLocation>,
@@ -174,6 +178,7 @@ impl Renderer {
                 test_pattern,
                 no_signal,
                 sources: HashMap::new(),
+                lost: BTreeSet::new(),
             })
         }
     }
@@ -334,7 +339,7 @@ impl Renderer {
                     blend: surface.blend,
                     color: surface.color.clamped(),
                 };
-                self.draw_quad(gl, &surface.source, &quad);
+                self.draw_quad(gl, self.shown_source(surface), &quad);
             }
             Self::end(gl);
         }
@@ -376,6 +381,23 @@ impl Renderer {
     pub fn draw_outlines(&self, gl: &glow::Context, outlines: &[Outline], viewport: Viewport) {
         // SAFETY: GL calls on a current context using objects owned by `self`.
         unsafe { self.overlay.draw(gl, outlines, viewport) };
+    }
+
+    /// Sets which live sources (by [`source_key`]) are lost.
+    pub fn set_lost_sources(&mut self, lost: BTreeSet<String>) {
+        self.lost = lost;
+    }
+
+    /// What a surface shows: its source, or while that is lost, what it
+    /// should show instead.
+    fn shown_source<'a>(&self, surface: &'a Surface) -> &'a Source {
+        const BLACK: &Source = &Source::Solid { color: [0; 3] };
+        let lost = source_key(&surface.source).is_some_and(|k| self.lost.contains(&k));
+        match &surface.when_lost {
+            WhenLost::Black if lost => BLACK,
+            WhenLost::Show(other) if lost => other,
+            _ => &surface.source,
+        }
     }
 
     /// Whether the live source `key` (see [`source_key`]) has a picture.
