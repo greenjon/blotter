@@ -7,6 +7,9 @@ use blotter_core::{
 };
 use egui::{Color32, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Sense, Stroke};
 
+mod nudge;
+use nudge::{Handle, snap};
+
 /// What the editor wants done this frame, in order.
 #[derive(Clone, Debug, PartialEq)]
 pub enum EditorAction {
@@ -54,8 +57,9 @@ pub struct EditorInfo<'a> {
     pub monitors: &'a [String],
     /// The monitor the output window is open on, if it is open.
     pub output_monitor: Option<usize>,
-    /// Width / height of the output. The preview keeps this aspect ratio.
-    pub output_aspect: f32,
+    /// The output's size in pixels (or a typical one while it is closed).
+    /// The preview keeps its aspect ratio, and nudges move by its pixels.
+    pub output_size: [f32; 2],
     /// File name of the project, or "Untitled".
     pub project_name: &'a str,
     /// The project has changes that are not saved to its file.
@@ -64,8 +68,8 @@ pub struct EditorInfo<'a> {
     pub notice: Option<&'a str>,
     /// Why a source shows nothing, such as a missing image file.
     pub source_problem: &'a dyn Fn(&Source) -> Option<String>,
-    /// Width / height of a source's image, if it has one yet.
-    pub source_aspect: &'a dyn Fn(&Source) -> Option<f32>,
+    /// Width and height in pixels of a source's image, if it has one yet.
+    pub source_size: &'a dyn Fn(&Source) -> Option<[f32; 2]>,
 }
 
 /// An action waiting for "discard unsaved changes?" confirmation.
@@ -83,6 +87,8 @@ pub struct Editor {
     edit_mode: EditMode,
     /// Index of the selected mask on the selected surface.
     selected_mask: usize,
+    /// The handle the arrow keys move: the last one clicked or dragged.
+    active: Option<(SurfaceId, Handle)>,
     /// While a drag that started inside the selected input region moves it:
     /// the region and pointer position when the drag started. Decided at
     /// the start, since the region moves away from the press point.
@@ -153,8 +159,8 @@ impl Editor {
                     .and_then(|id| project.surface(id))
                     .map(|s| s.source.clone());
                 let aspect = match &source {
-                    Some(source) => (info.source_aspect)(source).unwrap_or(16.0 / 9.0),
-                    None => info.output_aspect,
+                    Some(source) => (info.source_size)(source).map_or(16.0 / 9.0, |[w, h]| w / h),
+                    None => info.output_size[0] / info.output_size[1],
                 };
                 let rect = fit_aspect(ui.max_rect().shrink(8.0), aspect);
                 ui.painter().rect_stroke(
@@ -171,7 +177,85 @@ impl Editor {
             })
             .inner;
 
+        self.keyboard_nudge(ui.ctx(), project, info, &mut actions);
         (actions, preview)
+    }
+
+    /// Arrow keys move the active handle, or the whole selected surface (its
+    /// input region in Input mode): 1 output pixel, 10 with Shift, 0.1 with
+    /// Alt. Esc deselects the handle.
+    fn keyboard_nudge(
+        &mut self,
+        ctx: &egui::Context,
+        project: &Project,
+        info: &EditorInfo,
+        actions: &mut Vec<EditorAction>,
+    ) {
+        let Some(s) = self.selected.and_then(|id| project.surface(id)) else {
+            self.active = None;
+            return;
+        };
+        let input = self.edit_mode == EditMode::Input;
+        // A handle of another surface, or of another mode, no longer counts.
+        let handle = self.active.filter(|&(id, h)| {
+            id == s.id
+                && match h {
+                    Handle::Corner(_) => !input,
+                    Handle::MeshPoint(_) => self.edit_mode == EditMode::Mesh,
+                    Handle::MaskPoint { .. } => self.edit_mode == EditMode::Masks,
+                    Handle::InputCorner(_) => input,
+                }
+        });
+        self.active = handle;
+        if ctx.egui_wants_keyboard_input() {
+            return; // Typing in a text field.
+        }
+        // Each key press with its own modifiers: Shift may be released
+        // within the same frame.
+        let (mut dx, mut dy, mut escape) = (0.0_f32, 0.0_f32, false);
+        ctx.input(|i| {
+            for event in &i.events {
+                let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = event
+                else {
+                    continue;
+                };
+                let pixels = if modifiers.shift {
+                    10.0
+                } else if modifiers.alt {
+                    0.1
+                } else {
+                    1.0
+                };
+                match key {
+                    Key::ArrowRight => dx += pixels,
+                    Key::ArrowLeft => dx -= pixels,
+                    Key::ArrowDown => dy += pixels,
+                    Key::ArrowUp => dy -= pixels,
+                    Key::Escape => escape = true,
+                    _ => {}
+                }
+            }
+        });
+        if escape {
+            self.active = None;
+        }
+        if (dx, dy) == (0.0, 0.0) || s.locked {
+            return;
+        }
+        let [w, h] = if input {
+            (info.source_size)(&s.source).unwrap_or([1920.0, 1080.0])
+        } else {
+            info.output_size
+        };
+        let delta = Vec2::new(dx / w, dy / h);
+        if let Some(cmd) = nudge::nudge(s, handle.map(|(_, h)| h), input, delta) {
+            actions.push(EditorAction::Continue(cmd));
+        }
     }
 
     fn side_panel(
@@ -466,7 +550,11 @@ impl Editor {
                     };
                     let hit = Rect::from_center_size(centre, egui::Vec2::splat(POINT_RADIUS * 3.0));
                     let id = ui.make_persistent_id(("mesh-point", s.id, index));
-                    let r = ui.interact(hit, id, Sense::drag());
+                    let r = ui.interact(hit, id, Sense::click_and_drag());
+                    let handle = (s.id, Handle::MeshPoint(index));
+                    if r.drag_started() || r.clicked() {
+                        self.active = Some(handle);
+                    }
                     if r.dragged()
                         && let Some(pos) = r.interact_pointer_pos()
                         && let Some(local) = inverse.apply(from_screen(pos))
@@ -485,8 +573,21 @@ impl Editor {
                         Color32::TRANSPARENT
                     };
                     painter.circle(centre, POINT_RADIUS, fill, Stroke::new(1.5, colour));
+                    if self.active == Some(handle) {
+                        active_dot(&painter, centre);
+                    }
                 }
             }
+
+            // Corners snap to other surfaces' corners and the output's
+            // corners, edges and centre lines.
+            let mut snap_points: Vec<Pos2> = project
+                .drawn_surfaces()
+                .filter(|o| o.id != s.id)
+                .flat_map(|o| o.corners.map(to_screen))
+                .collect();
+            snap_points.extend(frame_points(rect));
+            let (xs, ys) = frame_lines(rect);
 
             // Corners last, so they win over mesh points next to them.
             for (corner, &corner_pos) in s.corners.iter().enumerate() {
@@ -495,14 +596,17 @@ impl Editor {
                 let r = ui.interact(
                     hit,
                     ui.make_persistent_id(("corner", s.id, corner)),
-                    Sense::drag(),
+                    Sense::click_and_drag(),
                 );
-                if r.drag_started() {
+                let handle = (s.id, Handle::Corner(corner));
+                if r.drag_started() || r.clicked() {
                     self.selected = Some(s.id);
+                    self.active = Some(handle);
                 }
                 if r.dragged()
                     && let Some(pos) = r.interact_pointer_pos()
                 {
+                    let pos = snapped(ui, &painter, pos, &snap_points, &xs, &ys);
                     let cmd = Command::SetCorner {
                         id: s.id,
                         corner,
@@ -516,9 +620,64 @@ impl Editor {
                     Color32::TRANSPARENT
                 };
                 painter.circle(centre, HANDLE_RADIUS, fill, Stroke::new(2.0, colour));
+                if self.active == Some(handle) {
+                    active_dot(&painter, centre);
+                }
             }
         }
     }
+}
+
+/// Marks the handle the arrow keys move.
+fn active_dot(painter: &egui::Painter, centre: Pos2) {
+    painter.circle_filled(centre, 2.5, Color32::WHITE);
+}
+
+/// Snap targets of a frame (the output or a source): corners, edge
+/// midpoints and centre.
+fn frame_points(rect: Rect) -> Vec<Pos2> {
+    let (l, c, r) = (rect.left(), rect.center().x, rect.right());
+    let (t, m, b) = (rect.top(), rect.center().y, rect.bottom());
+    vec![
+        Pos2::new(l, t),
+        Pos2::new(r, t),
+        Pos2::new(r, b),
+        Pos2::new(l, b),
+        Pos2::new(c, t),
+        Pos2::new(c, b),
+        Pos2::new(l, m),
+        Pos2::new(r, m),
+        Pos2::new(c, m),
+    ]
+}
+
+/// A frame's edges and centre lines: x positions, then y positions.
+fn frame_lines(rect: Rect) -> ([f32; 3], [f32; 3]) {
+    (
+        [rect.left(), rect.center().x, rect.right()],
+        [rect.top(), rect.center().y, rect.bottom()],
+    )
+}
+
+/// `pos` snapped to the targets unless Ctrl (⌘ on macOS) is held, with a
+/// marker drawn where it snapped.
+fn snapped(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    pos: Pos2,
+    points: &[Pos2],
+    xs: &[f32],
+    ys: &[f32],
+) -> Pos2 {
+    if ui.input(|i| i.modifiers.command) {
+        return pos;
+    }
+    let (pos, hit) = snap(pos, points, xs, ys);
+    if hit {
+        let cyan = Color32::from_rgb(80, 220, 255);
+        painter.circle_stroke(pos, HANDLE_RADIUS + 4.0, Stroke::new(1.5, cyan));
+    }
+    pos
 }
 
 impl Editor {
@@ -611,16 +770,29 @@ impl Editor {
         if selected.locked {
             return;
         }
+        // Input corners snap to the other regions on this source, and to
+        // the source's corners, edges and centre lines.
+        let mut snap_points: Vec<Pos2> = others
+            .clone()
+            .flat_map(|o| o.input.map(to_screen))
+            .collect();
+        snap_points.extend(frame_points(rect));
+        let (xs, ys) = frame_lines(rect);
         for (corner, centre) in quad.into_iter().enumerate() {
             let hit = Rect::from_center_size(centre, egui::Vec2::splat(HANDLE_RADIUS * 3.0));
             let r = ui.interact(
                 hit,
                 ui.make_persistent_id(("input-corner", selected.id, corner)),
-                Sense::drag(),
+                Sense::click_and_drag(),
             );
+            let handle = (selected.id, Handle::InputCorner(corner));
+            if r.drag_started() || r.clicked() {
+                self.active = Some(handle);
+            }
             if r.dragged()
                 && let Some(pos) = r.interact_pointer_pos()
             {
+                let pos = snapped(ui, &painter, pos, &snap_points, &xs, &ys);
                 let cmd = Command::SetInputCorner {
                     id: selected.id,
                     corner,
@@ -634,6 +806,9 @@ impl Editor {
                 Color32::TRANSPARENT
             };
             painter.circle(centre, HANDLE_RADIUS, fill, Stroke::new(2.0, colour));
+            if self.active == Some(handle) {
+                active_dot(&painter, centre);
+            }
         }
     }
 
@@ -771,8 +946,16 @@ impl Editor {
                     Sense::click_and_drag(),
                 );
                 point_hovered |= r.hovered();
+                let handle = (
+                    id,
+                    Handle::MaskPoint {
+                        mask: m,
+                        point: index,
+                    },
+                );
                 if r.drag_started() || r.clicked() {
                     self.selected_mask = m;
+                    self.active = Some(handle);
                 }
                 if r.dragged()
                     && let Some(pos) = r.interact_pointer_pos()
@@ -809,6 +992,9 @@ impl Editor {
                     Stroke::new(1.5, colour),
                     egui::StrokeKind::Middle,
                 );
+                if self.active == Some(handle) {
+                    active_dot(&painter, centre);
+                }
             }
         }
 

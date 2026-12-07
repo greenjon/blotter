@@ -53,6 +53,11 @@ pub enum Command {
         corner: usize,
         pos: Vec2,
     },
+    /// Replace all four corners (move or nudge the whole surface).
+    SetCorners {
+        id: SurfaceId,
+        corners: [Vec2; 4],
+    },
     /// Move a non-corner mesh point, in the surface's local space.
     SetMeshPoint {
         id: SurfaceId,
@@ -220,6 +225,14 @@ impl Command {
                     pos: old,
                 }
             }
+            SetCorners { id, corners } => {
+                let s = project.surface_mut(id).ok_or(missing(id))?;
+                if !is_convex_quad(corners) && is_convex_quad(s.corners) {
+                    return Err(CommandError::WouldFold);
+                }
+                let old = std::mem::replace(&mut s.corners, corners);
+                SetCorners { id, corners: old }
+            }
             SetMeshPoint { id, index, pos } => {
                 let s = project.surface_mut(id).ok_or(missing(id))?;
                 let old = s
@@ -336,6 +349,7 @@ impl Command {
             Command::SetInputCorner { id, corner, .. } => Some((6, id, corner)),
             Command::SetInput { id, .. } => Some((7, id, 0)),
             Command::SetColor { id, .. } => Some((9, id, 0)),
+            Command::SetCorners { id, .. } => Some((10, id, 0)),
             // Dragging through colours in a picker is one step.
             Command::SetSource {
                 id,

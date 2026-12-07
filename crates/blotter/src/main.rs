@@ -561,12 +561,12 @@ impl Running {
             })
             .collect();
         let project_name = self.project_name();
-        let output_aspect = self
+        let output_size = self
             .output
             .as_ref()
             .map(|o| o.window.window.inner_size())
             .filter(|s| s.width > 0 && s.height > 0)
-            .map_or(16.0 / 9.0, |s| s.width as f32 / s.height as f32);
+            .map_or([1920.0, 1080.0], |s| [s.width as f32, s.height as f32]);
         let info = EditorInfo {
             can_undo: self.history.can_undo(),
             can_redo: self.history.can_redo(),
@@ -574,7 +574,7 @@ impl Running {
             pipewire_sources: &sources,
             monitors: &monitor_names,
             output_monitor: self.output.as_ref().map(|o| o.monitor),
-            output_aspect,
+            output_size,
             project_name: &project_name,
             dirty: self.is_dirty(),
             notice: self.notice.as_deref(),
@@ -583,9 +583,9 @@ impl Running {
                 Source::Video { path } => self.inputs.error(&InputKey::Video(path.clone())),
                 _ => None,
             },
-            source_aspect: &|source| {
+            source_size: &|source| {
                 let (w, h) = self.renderer.source_size(source)?;
-                (w > 0 && h > 0).then(|| w as f32 / h as f32)
+                (w > 0 && h > 0).then_some([w as f32, h as f32])
             },
         };
         let mut result = (Vec::new(), egui::Rect::NOTHING);
