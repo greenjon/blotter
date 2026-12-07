@@ -5,6 +5,7 @@
 //! same commands over the network.
 
 mod command;
+pub mod file;
 mod geom;
 mod model;
 

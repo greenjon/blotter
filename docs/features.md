@@ -22,7 +22,7 @@ and camera-based auto-calibration.
 
 ## Milestone 1: mapping core
 
-1. **Project files.** Open, save and save as, with atomic writes. The current
+1. ✅ **Project files.** Open, save and save as, with atomic writes. The current
    state is autosaved continuously, and Blotter resumes from it at launch,
    including the output window on the same monitor.
 2. **Mesh warp.** N×M control points joined by smooth Bézier curves, for

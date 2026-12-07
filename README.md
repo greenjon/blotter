@@ -31,7 +31,12 @@ gst-launch-1.0 videotestsrc is-live=true ! video/x-raw,format=BGRx,width=1280,he
 
 Then choose "test-bars" as a surface's source in the editor.
 
-Useful options: `--project file.json` opens a project, `--pipewire NODE` puts a
+Blotter autosaves continuously. Launched with no arguments, it resumes the
+last session, unsaved changes included, and reopens the output on the same
+monitor. That way an unattended show survives a crash or power cut. Use
+`--fresh` to start with an empty project instead.
+
+Useful options: `--project show.blotter` opens a project, `--pipewire NODE` puts a
 PipeWire source on the first surface, `--output N` opens the fullscreen output
 on monitor N, and `--gles` forces OpenGL ES 3.0. `--help` lists them all,
 including the smoke-test options CI uses. In the output window, Esc closes it.

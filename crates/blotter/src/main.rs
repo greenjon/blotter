@@ -1,14 +1,16 @@
 //! Blotter's executable: owns the windows, the GL context and the event loop.
 
 mod args;
+mod document;
 mod gl_window;
+mod session;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use blotter_core::{History, Project, Source};
+use blotter_core::{History, Project, Source, file};
 use blotter_input::Inputs;
 use blotter_render::{FrameRef, Renderer, Viewport, source_key};
 use blotter_ui::{Editor, EditorAction, EditorInfo, SourceChoice};
@@ -23,6 +25,7 @@ use winit::window::{Fullscreen, Window, WindowId};
 
 use crate::args::Args;
 use crate::gl_window::{Gl, GlWindow};
+use crate::session::Session;
 
 /// How long a smoke test may wait for its first video frame.
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -41,7 +44,7 @@ fn main() {
         return;
     }
 
-    let event_loop = EventLoop::<Wake>::with_user_event()
+    let event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
         .expect("could not create event loop");
     let proxy = event_loop.create_proxy();
@@ -59,14 +62,23 @@ fn main() {
     std::process::exit(app.exit_code);
 }
 
-/// Sent from other threads (egui, input backends) to ask for a repaint.
-struct Wake {
-    delay: Duration,
+/// Events sent to the event loop from other threads.
+enum UserEvent {
+    /// egui or an input backend wants a repaint after this delay.
+    Wake(Duration),
+    /// A file dialog closed, with the chosen path if any.
+    DialogClosed(Dialog, Option<PathBuf>),
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Dialog {
+    Open,
+    SaveAs,
 }
 
 struct App {
     args: Args,
-    proxy: EventLoopProxy<Wake>,
+    proxy: EventLoopProxy<UserEvent>,
     running: Option<Running>,
     exit_code: i32,
     started: Instant,
@@ -98,6 +110,24 @@ struct Running {
     frames_drawn: u64,
     video_frames: u64,
     next_repaint: Option<Instant>,
+
+    // Document state; see document.rs.
+    proxy: EventLoopProxy<UserEvent>,
+    /// `None` in smoke tests or where the platform has no data directory.
+    session: Option<Session>,
+    project_path: Option<PathBuf>,
+    /// Bumped on every change to the project or session state.
+    rev: u64,
+    /// `rev` when the project was last saved to or loaded from its file.
+    saved_rev: Option<u64>,
+    /// `rev` when the session was last autosaved.
+    autosaved_rev: Option<u64>,
+    last_change: Instant,
+    dialog_open: bool,
+    notice: Option<String>,
+    title: String,
+    /// Monitor name from the resumed session, to reopen the output on.
+    resume_monitor: Option<String>,
 }
 
 impl App {
@@ -130,19 +160,43 @@ impl App {
         let proxy = self.proxy.clone();
         egui.egui_ctx.set_request_repaint_callback(move |info| {
             // Fails only once the event loop has exited, when nothing needs painting.
-            let _ = proxy.send_event(Wake { delay: info.delay });
+            let _ = proxy.send_event(UserEvent::Wake(info.delay));
         });
         let proxy = self.proxy.clone();
         let inputs = Inputs::new(move || {
-            let _ = proxy.send_event(Wake {
-                delay: Duration::ZERO,
-            });
+            let _ = proxy.send_event(UserEvent::Wake(Duration::ZERO));
         });
 
-        let mut project = match &self.args.project {
-            Some(path) => load_project(path)?,
-            None => Project::with_default_surface(),
+        // Smoke tests must not depend on, or disturb, the user's session.
+        let session = if self.args.smoke_frames.is_some() {
+            None
+        } else {
+            Session::in_data_dir()
         };
+        let resumed = match (&self.args.project, self.args.fresh, &session) {
+            (None, false, Some(s)) => s.resume(),
+            _ => None,
+        };
+        let (mut project, project_path, dirty, resume_monitor, autosaved) =
+            match (&self.args.project, resumed) {
+                (Some(path), _) => {
+                    let p = file::load(path)
+                        .map_err(|e| format!("could not open {}: {e}", path.display()))?;
+                    (p, Some(path.clone()), false, None, false)
+                }
+                (None, Some((p, state))) => {
+                    log::info!("resuming the last session");
+                    (
+                        p,
+                        state.project_path,
+                        state.dirty,
+                        state.output_monitor,
+                        true,
+                    )
+                }
+                // Counts as autosaved, so an untouched fresh start keeps the old autosave.
+                (None, None) => (Project::with_default_surface(), None, false, None, true),
+            };
         if let Some(node) = &self.args.pipewire
             && let Some(first) = project.surfaces.first_mut()
         {
@@ -171,6 +225,17 @@ impl App {
             frames_drawn: 0,
             video_frames: 0,
             next_repaint: None,
+            proxy: self.proxy.clone(),
+            session,
+            project_path,
+            rev: 0,
+            saved_rev: (!dirty).then_some(0),
+            autosaved_rev: autosaved.then_some(0),
+            last_change: Instant::now(),
+            dialog_open: false,
+            notice: None,
+            title: String::new(),
+            resume_monitor,
         })
     }
 
@@ -189,7 +254,7 @@ impl App {
     }
 }
 
-impl ApplicationHandler<Wake> for App {
+impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.running.is_some() {
             return;
@@ -198,11 +263,26 @@ impl ApplicationHandler<Wake> for App {
             Ok(r) => r,
             Err(e) => return self.fail(event_loop, &e),
         };
-        if let Some(n) = self.args.output
-            && let Err(e) = running.open_output(event_loop, n)
-        {
-            return self.fail(event_loop, &e);
+        if let Some(n) = self.args.output {
+            if let Err(e) = running.open_output(event_loop, n) {
+                return self.fail(event_loop, &e);
+            }
+        } else if let Some(name) = running.resume_monitor.take() {
+            // Reopen the output where it was, if that monitor is still connected.
+            match running
+                .monitors
+                .iter()
+                .position(|m| m.name().as_deref() == Some(&name))
+            {
+                Some(n) => {
+                    if let Err(e) = running.open_output(event_loop, n) {
+                        log::error!("{e}");
+                    }
+                }
+                None => log::warn!("monitor {name} from the last session is not connected"),
+            }
         }
+        running.update_title();
         running.editor_window.window.request_redraw();
         self.running = Some(running);
     }
@@ -258,10 +338,18 @@ impl ApplicationHandler<Wake> for App {
         }
     }
 
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: Wake) {
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
         let Some(r) = &mut self.running else { return };
-        if let Some(at) = Instant::now().checked_add(event.delay) {
-            r.next_repaint = Some(r.next_repaint.map_or(at, |t| t.min(at)));
+        match event {
+            UserEvent::Wake(delay) => {
+                if let Some(at) = Instant::now().checked_add(delay) {
+                    r.next_repaint = Some(r.next_repaint.map_or(at, |t| t.min(at)));
+                }
+            }
+            UserEvent::DialogClosed(kind, path) => {
+                r.dialog_closed(kind, path);
+                r.editor_window.window.request_redraw();
+            }
         }
     }
 
@@ -275,19 +363,29 @@ impl ApplicationHandler<Wake> for App {
             event_loop.set_control_flow(ControlFlow::Poll);
             return;
         }
-        match r.next_repaint {
-            Some(t) if t <= Instant::now() => {
-                r.next_repaint = None;
-                r.editor_window.window.request_redraw();
-                event_loop.set_control_flow(ControlFlow::Wait);
-            }
-            Some(t) => event_loop.set_control_flow(ControlFlow::WaitUntil(t)),
-            None => event_loop.set_control_flow(ControlFlow::Wait),
+        let now = Instant::now();
+        if r.autosave_due().is_some_and(|t| t <= now) {
+            r.autosave();
         }
+        if r.next_repaint.is_some_and(|t| t <= now) {
+            r.next_repaint = None;
+            r.editor_window.window.request_redraw();
+        }
+        let wake_at = [r.next_repaint, r.autosave_due()]
+            .into_iter()
+            .flatten()
+            .min();
+        event_loop.set_control_flow(match wake_at {
+            Some(t) => ControlFlow::WaitUntil(t),
+            None => ControlFlow::Wait,
+        });
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         if let Some(mut r) = self.running.take() {
+            // Save first: closing the output below would record it as closed,
+            // and the next launch should reopen it.
+            r.autosave();
             r.close_output();
             r.gl.make_current(&r.editor_window);
             r.renderer.destroy(&r.glow);
@@ -319,6 +417,7 @@ impl Running {
             monitor_label(&handle)
         );
         self.output = Some(Output { window, monitor });
+        self.autosaved_rev = None;
         Ok(())
     }
 
@@ -329,6 +428,7 @@ impl Running {
             self.output = None;
             self.gl.set_vsync(&self.editor_window, true);
             self.editor_window.window.request_redraw();
+            self.autosaved_rev = None;
             log::info!("output closed");
         }
     }
@@ -389,8 +489,12 @@ impl Running {
         for action in self.apply(actions) {
             let result = match action {
                 EditorAction::OpenOutput(n) => self.open_output(event_loop, n),
-                _ => {
+                EditorAction::CloseOutput => {
                     self.close_output();
+                    Ok(())
+                }
+                file_action => {
+                    self.file_action(file_action);
                     Ok(())
                 }
             };
@@ -399,6 +503,7 @@ impl Running {
             }
         }
 
+        self.update_title();
         let smoke = self.draw_editor(args, preview);
         self.draw_output(args, smoke.is_some());
 
@@ -419,6 +524,7 @@ impl Running {
                 description: s.description,
             })
             .collect();
+        let project_name = self.project_name();
         let output_aspect = self
             .output
             .as_ref()
@@ -433,6 +539,9 @@ impl Running {
             monitors: &monitor_names,
             output_monitor: self.output.as_ref().map(|o| o.monitor),
             output_aspect,
+            project_name: &project_name,
+            dirty: self.is_dirty(),
+            notice: self.notice.as_deref(),
         };
         let mut result = (Vec::new(), egui::Rect::NOTHING);
         self.egui.run(&self.editor_window.window, |ui| {
@@ -498,39 +607,34 @@ impl Running {
         self.gl.make_current(&self.editor_window);
     }
 
-    /// Applies project actions and returns the output actions for the caller.
+    /// Applies project edits and returns the other actions (output and file)
+    /// for the caller.
     fn apply(&mut self, actions: Vec<EditorAction>) -> Vec<EditorAction> {
         let mut deferred = Vec::new();
         for action in actions {
             let result = match action {
-                EditorAction::Apply(cmd) => self.history.apply(&mut self.project, cmd),
-                EditorAction::Continue(cmd) => self.history.apply_merging(&mut self.project, cmd),
-                EditorAction::Undo => {
-                    self.history.undo(&mut self.project);
-                    Ok(())
+                EditorAction::Apply(cmd) => {
+                    self.history.apply(&mut self.project, cmd).map(|()| true)
                 }
-                EditorAction::Redo => {
-                    self.history.redo(&mut self.project);
-                    Ok(())
-                }
-                a @ (EditorAction::OpenOutput(_) | EditorAction::CloseOutput) => {
-                    deferred.push(a);
-                    Ok(())
+                EditorAction::Continue(cmd) => self
+                    .history
+                    .apply_merging(&mut self.project, cmd)
+                    .map(|()| true),
+                EditorAction::Undo => Ok(self.history.undo(&mut self.project)),
+                EditorAction::Redo => Ok(self.history.redo(&mut self.project)),
+                other => {
+                    deferred.push(other);
+                    Ok(false)
                 }
             };
-            if let Err(e) = result {
-                log::warn!("command rejected: {e}");
+            match result {
+                Ok(true) => self.mark_changed(),
+                Ok(false) => {}
+                Err(e) => log::warn!("command rejected: {e}"),
             }
         }
         deferred
     }
-}
-
-fn load_project(path: &Path) -> Result<Project, String> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| format!("could not read {}: {e}", path.display()))?;
-    serde_json::from_str(&text)
-        .map_err(|e| format!("{} is not a valid project: {e}", path.display()))
 }
 
 fn monitor_label(m: &MonitorHandle) -> String {

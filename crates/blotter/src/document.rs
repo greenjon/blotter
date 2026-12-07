@@ -1,0 +1,179 @@
+//! The open project as a document: its file, unsaved changes, file dialogs,
+//! and autosave.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use blotter_core::{History, Project, file};
+use blotter_ui::EditorAction;
+
+use crate::session::SessionState;
+use crate::{Dialog, Running, UserEvent};
+
+/// How long edits must pause before an autosave, so a drag doesn't write
+/// the file on every frame.
+const AUTOSAVE_DELAY: Duration = Duration::from_secs(1);
+
+impl Running {
+    /// Records that the project or the session state changed.
+    pub(crate) fn mark_changed(&mut self) {
+        self.rev += 1;
+        self.last_change = Instant::now();
+    }
+
+    pub(crate) fn is_dirty(&self) -> bool {
+        self.saved_rev != Some(self.rev)
+    }
+
+    pub(crate) fn project_name(&self) -> String {
+        self.project_path
+            .as_deref()
+            .and_then(Path::file_stem)
+            .map_or_else(
+                || "Untitled".to_owned(),
+                |s| s.to_string_lossy().into_owned(),
+            )
+    }
+
+    /// Handles New, Open, Save and Save as from the editor.
+    pub(crate) fn file_action(&mut self, action: EditorAction) {
+        match action {
+            EditorAction::New => {
+                self.replace_project(Project::with_default_surface(), None);
+                log::info!("new project");
+            }
+            EditorAction::Open => self.start_dialog(Dialog::Open),
+            EditorAction::Save => match self.project_path.clone() {
+                Some(path) => self.save_to(path),
+                None => self.start_dialog(Dialog::SaveAs),
+            },
+            EditorAction::SaveAs => self.start_dialog(Dialog::SaveAs),
+            _ => {}
+        }
+    }
+
+    fn replace_project(&mut self, project: Project, path: Option<PathBuf>) {
+        self.project = project;
+        self.history = History::default();
+        self.project_path = path;
+        self.mark_changed();
+        self.saved_rev = Some(self.rev);
+    }
+
+    /// Shows a file dialog without blocking the event loop, so the output keeps
+    /// playing while it is open. The answer arrives as [`UserEvent::DialogClosed`].
+    fn start_dialog(&mut self, kind: Dialog) {
+        if self.dialog_open {
+            return;
+        }
+        self.dialog_open = true;
+        let mut dialog = rfd::FileDialog::new().add_filter("Blotter project", &[file::EXTENSION]);
+        if let Some(dir) = self.project_path.as_deref().and_then(Path::parent) {
+            dialog = dialog.set_directory(dir);
+        }
+        let file_name = format!("{}.{}", self.project_name(), file::EXTENSION);
+        let proxy = self.proxy.clone();
+        let run = move || {
+            let path = match kind {
+                Dialog::Open => dialog.set_title("Open project").pick_file(),
+                Dialog::SaveAs => dialog
+                    .set_title("Save project as")
+                    .set_file_name(file_name)
+                    .save_file(),
+            };
+            let _ = proxy.send_event(UserEvent::DialogClosed(kind, path));
+        };
+        // macOS requires dialogs on the main thread; elsewhere a thread keeps
+        // rendering going while the dialog is up.
+        if cfg!(target_os = "macos") {
+            run();
+        } else {
+            std::thread::spawn(run);
+        }
+    }
+
+    pub(crate) fn dialog_closed(&mut self, kind: Dialog, path: Option<PathBuf>) {
+        self.dialog_open = false;
+        let Some(path) = path else { return };
+        match kind {
+            Dialog::Open => match file::load(&path) {
+                Ok(project) => {
+                    log::info!("opened {}", path.display());
+                    self.replace_project(project, Some(path));
+                    self.notice = None;
+                }
+                Err(e) => self.notify(format!("Could not open {}: {e}", path.display())),
+            },
+            Dialog::SaveAs => {
+                let path = if path.extension().is_some() {
+                    path
+                } else {
+                    path.with_extension(file::EXTENSION)
+                };
+                self.save_to(path);
+            }
+        }
+    }
+
+    fn save_to(&mut self, path: PathBuf) {
+        match file::save(&path, &self.project) {
+            Ok(()) => {
+                log::info!("saved {}", path.display());
+                self.project_path = Some(path);
+                self.saved_rev = Some(self.rev);
+                // The session must learn the new file name and clean state.
+                self.autosaved_rev = None;
+                self.notice = None;
+            }
+            Err(e) => self.notify(format!("Could not save {}: {e}", path.display())),
+        }
+    }
+
+    fn notify(&mut self, message: String) {
+        log::error!("{message}");
+        self.notice = Some(message);
+    }
+
+    /// When the next autosave should happen, if one is pending.
+    pub(crate) fn autosave_due(&self) -> Option<Instant> {
+        self.session.as_ref()?;
+        (self.autosaved_rev != Some(self.rev)).then(|| self.last_change + AUTOSAVE_DELAY)
+    }
+
+    /// Writes the autosave and session state if they are out of date.
+    pub(crate) fn autosave(&mut self) {
+        let Some(session) = &self.session else { return };
+        if self.autosaved_rev == Some(self.rev) {
+            return;
+        }
+        let state = SessionState {
+            project_path: self.project_path.clone(),
+            dirty: self.is_dirty(),
+            output_monitor: self
+                .output
+                .as_ref()
+                .and_then(|o| self.monitors.get(o.monitor))
+                .and_then(|m| m.name()),
+        };
+        match session.save(&self.project, &state) {
+            Ok(()) => {
+                log::debug!("autosaved to {}", session.dir().display());
+                self.autosaved_rev = Some(self.rev);
+            }
+            Err(e) => {
+                // Retry after the next change rather than every frame.
+                log::error!("autosave failed: {e}");
+                self.autosaved_rev = Some(self.rev);
+            }
+        }
+    }
+
+    pub(crate) fn update_title(&mut self) {
+        let dirty = if self.is_dirty() { " •" } else { "" };
+        let title = format!("{}{dirty} — Blotter", self.project_name());
+        if title != self.title {
+            self.editor_window.window.set_title(&title);
+            self.title = title;
+        }
+    }
+}

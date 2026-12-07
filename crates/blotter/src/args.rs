@@ -3,13 +3,16 @@ Usage: blotter [OPTIONS]
 
 Options:
   --gles               Use OpenGL ES 3.0 even where desktop GL 3.3 is available
-  --project <PATH>     Open a project file (JSON)
+  --project <PATH>     Open a project file
+  --fresh              Start with a new project instead of resuming the last
+                       session (the autosave is replaced once you edit)
   --pipewire <NODE>    Show the PipeWire video source with this node.name on
                        the first surface
   --output <N>         Open the fullscreen output on monitor N (0 = first)
   --smoke-frames <N>   Draw N frames, check the preview rendered, then exit
                        (exit code 0 = pass, 1 = fail). With --pipewire, also
-                       waits for a video frame. Used by CI.
+                       waits for a video frame. Never resumes or autosaves.
+                       Used by CI.
   --dump-frame <PATH>  With --smoke-frames: save the last editor frame as a
                        PNG, and the output window's as <PATH stem>-output.png
   -h, --help           Show this help";
@@ -18,6 +21,7 @@ Options:
 pub struct Args {
     pub force_gles: bool,
     pub project: Option<std::path::PathBuf>,
+    pub fresh: bool,
     pub pipewire: Option<String>,
     pub output: Option<usize>,
     pub smoke_frames: Option<u64>,
@@ -36,6 +40,7 @@ impl Args {
                     let n: u64 = n.parse().map_err(|_| format!("not a frame count: {n}"))?;
                     args.smoke_frames = Some(n.max(1));
                 }
+                "--fresh" => args.fresh = true,
                 "--project" => {
                     args.project = Some(it.next().ok_or("--project needs a path")?.into());
                 }
@@ -79,6 +84,7 @@ mod tests {
             Args {
                 force_gles: true,
                 project: None,
+                fresh: false,
                 pipewire: None,
                 output: None,
                 smoke_frames: Some(5),
