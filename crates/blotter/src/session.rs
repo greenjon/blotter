@@ -52,10 +52,22 @@ pub struct Session {
     dir: PathBuf,
 }
 
+/// Where to keep the session instead of the platform's data directory
+/// (Android gives each app its own).
+static DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn set_data_dir(dir: PathBuf) {
+    let _ = DATA_DIR.set(dir);
+}
+
 impl Session {
     /// The session in the per-user data directory, or `None` if the platform
     /// has none.
     pub fn in_data_dir() -> Option<Self> {
+        if let Some(dir) = DATA_DIR.get() {
+            return Some(Self::at(dir.clone()));
+        }
         dirs::data_dir().map(|d| Self::at(d.join("blotter")))
     }
 

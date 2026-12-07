@@ -358,6 +358,25 @@ blotter         the binary: windows, event loop, mode selection
 - Losses and recoveries are logged at warn/info, the record of an
   unattended night.
 
+### Android build (started)
+
+- `crates/blotter` is now a library with a thin `main.rs`; Android loads
+  the same library as `libblotter.so` through `NativeActivity`
+  (`android_main`), with winit's `android-native-activity` backend and
+  GLES 3.0 through EGL. No Java or Kotlin, and no Gradle: the APK is put
+  together by `packaging/android/build-apk.sh` with aapt2, zipalign and
+  apksigner from the SDK. CI builds it for arm64 and x86_64.
+- Android takes the window away when the app goes to the background.
+  Rather than keep GL objects alive across that, Blotter saves and shuts
+  down on `suspended` and starts again from the autosaved session on
+  `resumed`, which the desktop already does after a crash.
+- Not yet: file dialogs (needs the system picker through JNI), GStreamer
+  video (needs the GStreamer Android binaries), MIDI, and a second window
+  for an HDMI output (Android's Presentation API).
+- Test builds are signed with a throwaway key made at build time, so an
+  update needs uninstalling the previous one. A release key comes with a
+  real release.
+
 ### Phone remote
 
 - The roadmap said "the same binary in controller mode on Android". A web

@@ -22,12 +22,18 @@ log = "0.4.35"
 png = "0.18.1"
 winit = "0.30.13"
 serde_json = "1.0.157"
-rfd = "0.18.0"
 dirs = "7.0.0"
 serde = { version = "1.0.229", features = ["derive"] }
 rosc = "0.11.4"
-midir = { version = "0.11.2", optional = true }
 if-addrs = "0.15.0"
+midir = { version = "0.11.2", optional = true }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rfd = "0.18.0"
+
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "0.30.13", features = ["android-native-activity"] }
+android_logger = "0.15"
 
 [features]
 default = ["video", "midi"]

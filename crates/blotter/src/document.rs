@@ -1,6 +1,9 @@
 //! The open project as a document: its file, unsaved changes, file dialogs,
 //! and autosave.
 
+// Android has no file dialogs yet.
+#![cfg_attr(target_os = "android", allow(dead_code, unused_imports))]
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -71,8 +74,15 @@ impl Running {
         self.saved_rev = Some(self.rev);
     }
 
+    #[cfg(target_os = "android")]
+    fn start_dialog(&mut self, _kind: Dialog) {
+        // Needs the system file picker (an Intent): not done yet.
+        self.notify("Opening and saving files is not available on Android yet".into());
+    }
+
     /// Shows a file dialog without blocking the event loop, so the output keeps
     /// playing while it is open. The answer arrives as [`UserEvent::DialogClosed`].
+    #[cfg(not(target_os = "android"))]
     fn start_dialog(&mut self, kind: Dialog) {
         if self.dialog_open {
             return;

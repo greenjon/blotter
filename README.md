@@ -1,6 +1,6 @@
 # Blotter
 
-Projection mapping for Linux, macOS and Windows (Android planned).
+Projection mapping for Linux, macOS and Windows, with an early Android build.
 
 Blotter maps video onto physical surfaces. Each surface shows an image, a
 video file, a live PipeWire source (Linux) or a built-in pattern, and you
@@ -21,6 +21,8 @@ Test builds are attached to the
   which pulls in GStreamer and the other libraries it needs.
 - **Windows**: the zip. Unpack it anywhere and run `blotter.exe`;
   GStreamer is included.
+- **Android** (experimental): the `.apk`. See "Android" below for what
+  works so far.
 - Anything else: build it from source, below.
 
 ## Build and run
@@ -72,6 +74,18 @@ Useful options: `--project show.blotter` opens a project, `--pipewire NODE` puts
 PipeWire source on the first surface, `--output N` opens the fullscreen output
 on monitor N, and `--gles` forces OpenGL ES 3.0. `--help` lists them all,
 including the smoke-test options CI uses. In the output window, Esc closes it.
+
+## Android
+
+`packaging/android/build-apk.sh dist arm64-v8a` builds an APK with the
+Android SDK and NDK (no Gradle; add `x86_64` for the emulator, and
+`rustup target add aarch64-linux-android x86_64-linux-android` first).
+
+So far the Android build is the editor on the device's screen, with the
+built-in sources (test pattern, grid, solid colours), scenes, OSC and the
+phone remote, and it resumes the last session like the desktop. Not yet:
+opening and saving files, images and video files, a separate output on a
+second display (HDMI), and live inputs.
 
 ## Show control
 

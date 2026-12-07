@@ -164,6 +164,44 @@ jobs:
           path: frames/
           if-no-files-found: ignore
 
+  # Android: an APK for phones, tablets and TV boxes (arm64) and the
+  # emulator (x86_64), built with the runner's SDK and NDK.
+  android:
+    name: Android
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android, x86_64-linux-android
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy (Android)
+        run: |
+          TC=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+          export CC_aarch64_linux_android=$TC/aarch64-linux-android26-clang
+          export AR_aarch64_linux_android=$TC/llvm-ar
+          cargo clippy -p blotter --lib --locked --target aarch64-linux-android --no-default-features -- -D warnings
+      - name: Build APK
+        run: |
+          export ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME
+          packaging/android/build-apk.sh dist arm64-v8a x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: dist/*.apk
+      - name: Attach to draft release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --draft --prerelease --title "Blotter $GITHUB_REF_NAME" --notes "Test build." ||
+            gh release view "$GITHUB_REF_NAME" > /dev/null
+          gh release upload "$GITHUB_REF_NAME" dist/*.apk --clobber
+
   # Windows builds a release package with GStreamer bundled, smoke-tests the
   # package itself, and attaches it to a draft GitHub release for v* tags.
   windows:

@@ -76,7 +76,8 @@ and camera-based auto-calibration.
 - Syphon (macOS), Spout (Windows), NDI (all platforms)
 - Zero-copy GPU import (DMA-BUF on Linux, IOSurface on macOS, D3D11 shared
   textures on Windows), keeping the copy path as a fallback
-- Android build
+- Android build (started: the editor and built-in sources run; files,
+  video and an HDMI output to do)
 
 ## Later
 

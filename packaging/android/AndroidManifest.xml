@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A NativeActivity app: no Java code, the activity loads libblotter.so
+     and calls android_main. VERSION_CODE and VERSION_NAME are filled in by
+     build-apk.sh. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.github.greenjon.blotter"
+    android:versionCode="VERSION_CODE"
+    android:versionName="VERSION_NAME">
+  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+  <uses-feature android:glEsVersion="0x00030000" android:required="true"/>
+  <!-- OSC and the phone remote listen on the network. -->
+  <uses-permission android:name="android.permission.INTERNET"/>
+  <application
+      android:label="Blotter"
+      android:hasCode="false"
+      android:extractNativeLibs="false">
+    <activity
+        android:name="android.app.NativeActivity"
+        android:exported="true"
+        android:launchMode="singleTask"
+        android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|density|uiMode|navigation">
+      <meta-data android:name="android.app.lib_name" android:value="blotter"/>
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="android.intent.category.LAUNCHER"/>
+      </intent-filter>
+    </activity>
+  </application>
+</manifest>
