@@ -90,6 +90,7 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     if let Some(dir) = app.internal_data_path() {
         session::set_data_dir(dir);
     }
+    android::set_app(app.clone());
     let event_loop = EventLoop::<UserEvent>::with_user_event()
         .with_android_app(app)
         .build()
@@ -110,7 +111,7 @@ fn run(event_loop: EventLoop<UserEvent>, args: Args) -> i32 {
         let proxy = std::sync::Mutex::new(proxy.clone());
         android::set_waker(move || {
             if let Ok(p) = proxy.lock() {
-                let _ = p.send_event(UserEvent::OutputDisplay);
+                let _ = p.send_event(UserEvent::Android);
             }
         });
     }
@@ -227,9 +228,9 @@ enum UserEvent {
     DialogClosed(Dialog, Option<PathBuf>),
     /// From a MIDI controller or OSC.
     Control(ControlEvent),
-    /// Android's second display came or went.
+    /// Android's second display came or went, or its file picker closed.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-    OutputDisplay,
+    Android,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -606,9 +607,9 @@ impl ApplicationHandler<UserEvent> for App {
                 r.handle_control(event);
                 r.editor_window.window.request_redraw();
             }
-            UserEvent::OutputDisplay => {
+            UserEvent::Android => {
                 #[cfg(target_os = "android")]
-                r.sync_display_output();
+                r.sync_android();
                 r.editor_window.window.request_redraw();
             }
         }
@@ -710,6 +711,22 @@ impl Running {
     /// Follows Android's second display: makes a GL surface for a new one,
     /// and drops the old one first (Android waits for that before it takes
     /// the display's surface away).
+    /// Picks up what changed on the Java side: the second display, and the
+    /// file picker's answer.
+    #[cfg(target_os = "android")]
+    fn sync_android(&mut self) {
+        self.sync_display_output();
+        if let Some((dialog, answer)) = android::take_file_answer() {
+            match answer {
+                Ok(path) => self.dialog_closed(dialog, path),
+                Err(e) => {
+                    self.dialog_open = false;
+                    self.notify(e);
+                }
+            }
+        }
+    }
+
     #[cfg(target_os = "android")]
     fn sync_display_output(&mut self) {
         let (generation, window) = android::current();
@@ -1225,7 +1242,7 @@ impl Running {
             return None;
         }
         #[cfg(target_os = "android")]
-        self.sync_display_output();
+        self.sync_android();
         self.update_inputs();
         self.update_lost();
         self.sync_osc();

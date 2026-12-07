@@ -1,26 +1,26 @@
 //! The open project as a document: its file, unsaved changes, file dialogs,
 //! and autosave.
 
-// Android has no file dialogs yet.
-#![cfg_attr(target_os = "android", allow(dead_code, unused_imports))]
-
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use blotter_core::{History, Project, Source, WhenLost, file};
+use blotter_core::file::{self, FileError};
+use blotter_core::{History, Project, Source, WhenLost};
 use blotter_ui::{EditorAction, MediaKind, SourceSlot};
 
 use crate::session::SessionState;
-use crate::{Dialog, Running, UserEvent};
+use crate::{Dialog, Running};
 
 /// How long edits must pause before an autosave, so a drag doesn't write
 /// the file on every frame.
 const AUTOSAVE_DELAY: Duration = Duration::from_secs(1);
 
 /// Image types the image source can read.
+#[cfg(not(target_os = "android"))]
 const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp"];
 /// Common video containers. What plays depends on the installed GStreamer
 /// plugins; "All files" in the dialog covers the rest.
+#[cfg(not(target_os = "android"))]
 const VIDEO_EXTENSIONS: &[&str] = &[
     "mp4", "m4v", "mov", "mkv", "webm", "avi", "mpg", "mpeg", "ts", "ogv",
 ];
@@ -37,13 +37,12 @@ impl Running {
     }
 
     pub(crate) fn project_name(&self) -> String {
-        self.project_path
-            .as_deref()
-            .and_then(Path::file_stem)
-            .map_or_else(
-                || "Untitled".to_owned(),
-                |s| s.to_string_lossy().into_owned(),
-            )
+        let Some(path) = self.project_path.as_deref() else {
+            return "Untitled".to_owned();
+        };
+        let name = file_name(path);
+        let stem = Path::new(&name).file_stem().map(|s| s.to_string_lossy());
+        stem.map_or_else(|| name.clone(), |s| s.into_owned())
     }
 
     /// Handles New, Open, Save and Save as from the editor.
@@ -74,10 +73,18 @@ impl Running {
         self.saved_rev = Some(self.rev);
     }
 
+    /// Shows Android's file picker. The app goes to the background while it
+    /// is up; the answer comes back through [`crate::android`].
     #[cfg(target_os = "android")]
-    fn start_dialog(&mut self, _kind: Dialog) {
-        // Needs the system file picker (an Intent): not done yet.
-        self.notify("Opening and saving files is not available on Android yet".into());
+    fn start_dialog(&mut self, kind: Dialog) {
+        if let Dialog::Media(_, MediaKind::Video, _) = kind {
+            self.notify("Video files are not available on Android yet".into());
+            return;
+        }
+        let file_name = format!("{}.{}", self.project_name(), file::EXTENSION);
+        if let Err(e) = crate::android::pick_file(kind, &file_name) {
+            self.notify(e);
+        }
     }
 
     /// Shows a file dialog without blocking the event loop, so the output keeps
@@ -115,7 +122,7 @@ impl Running {
                     .set_file_name(file_name)
                     .save_file(),
             };
-            let _ = proxy.send_event(UserEvent::DialogClosed(kind, path));
+            let _ = proxy.send_event(crate::UserEvent::DialogClosed(kind, path));
         };
         // macOS requires dialogs on the main thread; elsewhere a thread keeps
         // rendering going while the dialog is up.
@@ -130,13 +137,13 @@ impl Running {
         self.dialog_open = false;
         let Some(path) = path else { return };
         match kind {
-            Dialog::Open => match file::load(&path) {
+            Dialog::Open => match load_project(&path) {
                 Ok(project) => {
                     log::info!("opened {}", path.display());
                     self.replace_project(project, Some(path));
                     self.notice = None;
                 }
-                Err(e) => self.notify(format!("Could not open {}: {e}", path.display())),
+                Err(e) => self.notify(format!("Could not open {}: {e}", file_name(&path))),
             },
             Dialog::Media(id, kind, slot) => {
                 let current = self.project.surface(id).and_then(|s| match slot {
@@ -161,7 +168,7 @@ impl Running {
                 debug_assert!(rest.is_empty());
             }
             Dialog::SaveAs => {
-                let path = if path.extension().is_some() {
+                let path = if path.extension().is_some() || is_uri(&path) {
                     path
                 } else {
                     path.with_extension(file::EXTENSION)
@@ -172,7 +179,7 @@ impl Running {
     }
 
     fn save_to(&mut self, path: PathBuf) {
-        match file::save(&path, &self.project) {
+        match save_project(&path, &self.project) {
             Ok(()) => {
                 log::info!("saved {}", path.display());
                 self.project_path = Some(path);
@@ -181,7 +188,7 @@ impl Running {
                 self.autosaved_rev = None;
                 self.notice = None;
             }
-            Err(e) => self.notify(format!("Could not save {}: {e}", path.display())),
+            Err(e) => self.notify(format!("Could not save {}: {e}", file_name(&path))),
         }
     }
 
@@ -235,4 +242,51 @@ impl Running {
             self.title = title;
         }
     }
+}
+
+/// A project file's name, for showing: the file name of a path, or what
+/// Android's picker called a content URI.
+fn file_name(path: &Path) -> String {
+    #[cfg(target_os = "android")]
+    if let Some(uri) = crate::android::content_uri(path) {
+        return crate::android::uri_name(uri).unwrap_or_else(|| "project".to_owned());
+    }
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// The path is an Android content URI, not a file path.
+fn is_uri(path: &Path) -> bool {
+    #[cfg(target_os = "android")]
+    return crate::android::content_uri(path).is_some();
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+fn load_project(path: &Path) -> Result<Project, FileError> {
+    #[cfg(target_os = "android")]
+    if let Some(uri) = crate::android::content_uri(path) {
+        use std::io::Read;
+        let mut text = String::new();
+        crate::android::open_uri(uri, "r")?.read_to_string(&mut text)?;
+        return file::from_json(&text);
+    }
+    file::load(path)
+}
+
+fn save_project(path: &Path, project: &Project) -> Result<(), FileError> {
+    #[cfg(target_os = "android")]
+    if let Some(uri) = crate::android::content_uri(path) {
+        use std::io::Write;
+        let mut f = crate::android::open_uri(uri, "wt")?;
+        f.write_all(file::to_json(project).as_bytes())?;
+        f.sync_all()?;
+        return Ok(());
+    }
+    file::save(path, project)
 }

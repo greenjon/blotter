@@ -1,6 +1,10 @@
-//! The projector output on Android: a second display (HDMI, USB-C, or
-//! wireless), shown through Android's Presentation API.
+//! What Android does through `BlotterActivity.java`: the projector output
+//! on a second display, and the system file picker.
 //!
+//! # Output
+//!
+//! A second display (HDMI, USB-C, or wireless) is shown through Android's
+//! Presentation API.
 //! `BlotterActivity.java` puts a `Presentation` with a full-screen
 //! `SurfaceView` on the first presentation display whenever there is one,
 //! and hands its surface here through JNI. The event loop picks the change
@@ -11,13 +15,21 @@
 //! after `surfaceDestroyed` returns, so that call waits until the event loop
 //! has dropped its GL surface.
 
-use std::ffi::CStr;
+use std::collections::HashMap;
+use std::ffi::{CStr, CString, c_void};
+use std::fs::File;
+use std::os::fd::FromRawFd;
+use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
-use jni_sys::{JNIEnv, jclass, jint, jobject, jstring};
+use blotter_ui::MediaKind;
+use jni_sys::{JNI_OK, JNIEnv, JavaVM, jclass, jint, jobject, jstring, jvalue};
 use ndk::native_window::NativeWindow;
 use winit::dpi::PhysicalSize;
+use winit::platform::android::activity::AndroidApp;
+
+use crate::Dialog;
 
 /// The second display's window, kept alive with its GL surface.
 pub struct OutputWindow {
@@ -49,7 +61,8 @@ fn slot() -> std::sync::MutexGuard<'static, Slot> {
     SLOT.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Called (from the UI thread) whenever the output changes.
+/// Called (from Android's UI thread) whenever the output changes or a file
+/// was chosen.
 pub fn set_waker(wake: impl Fn() + Send + 'static) {
     slot().wake = Some(Box::new(wake));
 }
@@ -146,5 +159,266 @@ unsafe fn java_string(env: *mut JNIEnv, text: jstring) -> Option<String> {
         let out = CStr::from_ptr(chars).to_string_lossy().into_owned();
         (f.ReleaseStringUTFChars?)(env, text, chars);
         Some(out)
+    }
+}
+
+// File picker
+//
+// The picker is another activity: Blotter goes to the background while it
+// is up, and comes back rebuilt from its session (see `suspended` in
+// lib.rs). So the request and its answer are kept here, outside the app
+// state, and the answer is picked up on the next frame after it returns.
+
+static APP: Mutex<Option<AndroidApp>> = Mutex::new(None);
+
+struct Picking {
+    /// What the open picker is choosing for.
+    pending: Option<Dialog>,
+    /// Its answer, not yet picked up: a path or URI, nothing (cancelled),
+    /// or what went wrong.
+    answer: Option<(Dialog, Result<Option<PathBuf>, String>)>,
+}
+
+static PICKING: Mutex<Picking> = Mutex::new(Picking {
+    pending: None,
+    answer: None,
+});
+
+fn picking() -> std::sync::MutexGuard<'static, Picking> {
+    PICKING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Keeps the app's handle, for calls into the activity.
+pub fn set_app(app: AndroidApp) {
+    *APP.lock().unwrap_or_else(|e| e.into_inner()) = Some(app);
+}
+
+/// Shows the system file picker for `dialog`. Media files are copied into
+/// the app's storage first; projects stay where they are, as content URIs.
+pub fn pick_file(dialog: Dialog, suggested_name: &str) -> Result<(), String> {
+    let request = match dialog {
+        Dialog::Open => 0,
+        Dialog::SaveAs => 1,
+        Dialog::Media(_, MediaKind::Image, _) => 2,
+        Dialog::Media(_, MediaKind::Video, _) => 3,
+    };
+    {
+        let mut p = picking();
+        if p.pending.is_some() {
+            return Ok(());
+        }
+        p.pending = Some(dialog);
+    }
+    let shown = with_activity(|env, activity| {
+        // SAFETY: a valid env and activity, as `with_activity` promises.
+        unsafe {
+            let name = new_string(env, suggested_name)?;
+            let args = [jvalue { i: request }, jvalue { l: name }];
+            call(
+                env,
+                activity,
+                c"pickFile",
+                c"(ILjava/lang/String;)V",
+                &args,
+                |f| f.CallVoidMethodA,
+            )
+            .map(|()| delete_local(env, name))
+        }
+    });
+    if shown.is_none() {
+        picking().pending = None;
+        return Err("Could not show the file picker".into());
+    }
+    Ok(())
+}
+
+/// The picker's answer, once, after it closes.
+pub fn take_file_answer() -> Option<(Dialog, Result<Option<PathBuf>, String>)> {
+    picking().answer.take()
+}
+
+/// `BlotterActivity.nativeFileChosen(int, String, String)`: the picker
+/// closed, with a path (media) or content URI (projects), or nothing.
+///
+/// # Safety
+/// Called by the JVM with valid references.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_io_github_greenjon_blotter_BlotterActivity_nativeFileChosen(
+    env: *mut JNIEnv,
+    _class: jclass,
+    _request: jint,
+    path: jstring,
+    error: jstring,
+) {
+    // SAFETY: the JVM passes a valid env and strings (or null).
+    let (path, error) = unsafe { (java_string(env, path), java_string(env, error)) };
+    let answer = match error {
+        Some(e) => Err(e),
+        None => Ok(path.map(PathBuf::from)),
+    };
+    log::info!("picker answered {answer:?}");
+    {
+        let mut p = picking();
+        let Some(dialog) = p.pending.take() else {
+            return;
+        };
+        p.answer = Some((dialog, answer));
+    }
+    if let Some(wake) = &slot().wake {
+        wake();
+    }
+}
+
+/// The content URI in `path`, if it is one (a project chosen in the picker).
+pub fn content_uri(path: &Path) -> Option<&str> {
+    path.to_str().filter(|p| p.starts_with("content://"))
+}
+
+/// Opens a content URI: `mode` "r" reads, "wt" replaces the contents.
+pub fn open_uri(uri: &str, mode: &str) -> std::io::Result<File> {
+    let fd = with_activity(|env, activity| {
+        // SAFETY: a valid env and activity, as `with_activity` promises.
+        unsafe {
+            let u = new_string(env, uri)?;
+            let m = new_string(env, mode)?;
+            let args = [jvalue { l: u }, jvalue { l: m }];
+            let fd = call(
+                env,
+                activity,
+                c"openUri",
+                c"(Ljava/lang/String;Ljava/lang/String;)I",
+                &args,
+                |f| f.CallIntMethodA,
+            );
+            delete_local(env, u);
+            delete_local(env, m);
+            fd
+        }
+    });
+    match fd {
+        // SAFETY: the activity detached the descriptor for us to own.
+        Some(fd) if fd >= 0 => Ok(unsafe { File::from_raw_fd(fd) }),
+        _ => Err(std::io::Error::other(
+            "Android would not open it (moved, deleted, or no longer allowed)",
+        )),
+    }
+}
+
+/// The file name behind a content URI, as the picker showed it.
+pub fn uri_name(uri: &str) -> Option<String> {
+    static NAMES: Mutex<Option<HashMap<String, Option<String>>>> = Mutex::new(None);
+    let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    let names = names.get_or_insert_with(HashMap::new);
+    if let Some(name) = names.get(uri) {
+        return name.clone();
+    }
+    let name = with_activity(|env, activity| {
+        // SAFETY: a valid env and activity, as `with_activity` promises.
+        unsafe {
+            let u = new_string(env, uri)?;
+            let args = [jvalue { l: u }];
+            let name = call(
+                env,
+                activity,
+                c"uriName",
+                c"(Ljava/lang/String;)Ljava/lang/String;",
+                &args,
+                |f| f.CallObjectMethodA,
+            );
+            delete_local(env, u);
+            let name = name?;
+            let text = java_string(env, name);
+            delete_local(env, name);
+            text
+        }
+    });
+    names.insert(uri.to_owned(), name.clone());
+    name
+}
+
+/// Runs `f` with a JNI env for this thread and the activity object.
+fn with_activity<R>(f: impl FnOnce(*mut JNIEnv, jobject) -> Option<R>) -> Option<R> {
+    let app = APP.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+    let vm = app.vm_as_ptr().cast::<JavaVM>();
+    let activity = app.activity_as_ptr() as jobject;
+    let mut env: *mut JNIEnv = std::ptr::null_mut();
+    // SAFETY: the VM pointer is valid for the app's life. Attaching a thread
+    // that is already attached does nothing; this one stays attached.
+    unsafe {
+        let attach = (**vm).AttachCurrentThread?;
+        let env_out = (&raw mut env).cast::<*mut c_void>();
+        if attach(vm, env_out, std::ptr::null_mut()) != JNI_OK || env.is_null() {
+            log::error!("cannot attach to the Java VM");
+            return None;
+        }
+    }
+    let out = f(env, activity);
+    // SAFETY: a valid env.
+    unsafe {
+        let f = &**env;
+        if let (Some(check), Some(describe), Some(clear)) =
+            (f.ExceptionCheck, f.ExceptionDescribe, f.ExceptionClear)
+            && check(env) != 0
+        {
+            describe(env);
+            clear(env);
+            return None;
+        }
+    }
+    out
+}
+
+/// Calls `object.name(sig)` with `args`, through the `Call…MethodA`
+/// function `pick` chooses. None if the method is missing or threw.
+///
+/// # Safety
+/// `env` and `object` must be valid, and `args` and `pick` must match `sig`.
+unsafe fn call<R>(
+    env: *mut JNIEnv,
+    object: jobject,
+    name: &CStr,
+    sig: &CStr,
+    args: &[jvalue],
+    pick: impl FnOnce(
+        &jni_sys::JNINativeInterface_,
+    ) -> Option<
+        unsafe extern "system" fn(*mut JNIEnv, jobject, jni_sys::jmethodID, *const jvalue) -> R,
+    >,
+) -> Option<R> {
+    // SAFETY: as the caller promises.
+    unsafe {
+        let f = &**env;
+        let class = (f.GetObjectClass?)(env, object);
+        let method = (f.GetMethodID?)(env, class, name.as_ptr(), sig.as_ptr());
+        delete_local(env, class);
+        if method.is_null() {
+            return None;
+        }
+        let out = pick(f)?(env, object, method, args.as_ptr());
+        ((f.ExceptionCheck?)(env) == 0).then_some(out)
+    }
+}
+
+/// A new Java string (a local reference).
+///
+/// # Safety
+/// `env` must be valid.
+unsafe fn new_string(env: *mut JNIEnv, text: &str) -> Option<jstring> {
+    let text = CString::new(text).ok()?;
+    // SAFETY: a valid env and a NUL-terminated string.
+    let s = unsafe { ((**env).NewStringUTF?)(env, text.as_ptr()) };
+    (!s.is_null()).then_some(s)
+}
+
+/// # Safety
+/// `env` must be valid, and `object` a local reference or null.
+unsafe fn delete_local(env: *mut JNIEnv, object: jobject) {
+    if !object.is_null() {
+        // SAFETY: as the caller promises.
+        unsafe {
+            if let Some(delete) = (**env).DeleteLocalRef {
+                delete(env, object);
+            }
+        }
     }
 }

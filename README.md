@@ -83,11 +83,13 @@ Android SDK, NDK and a JDK (no Gradle; add `x86_64` for the emulator, and
 
 The editor runs on the device's screen, and the projector output goes to
 a second display by itself: HDMI or USB-C (on devices with video out) or
-wireless casting. With built-in sources (test pattern, grid, solid
-colours), scenes, OSC and the phone remote, and it resumes the last
-session like the desktop. Not yet: opening and saving files, images and
-video files, and live inputs. The output stops while Blotter is in the
-background.
+wireless casting. Projects open and save through Android's file picker,
+wherever you keep them (on the device, a USB stick, or cloud storage).
+Images chosen in the picker are copied into Blotter's own storage, so a
+show never depends on a file that might move. Built-in sources, scenes,
+OSC and the phone remote work as on the desktop, and it resumes the last
+session. Not yet: video files and live inputs. The output stops while
+Blotter is in the background, including while the file picker is open.
 
 ## Show control
 

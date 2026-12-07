@@ -380,8 +380,22 @@ blotter         the binary: windows, event loop, mode selection
   until the event loop has dropped its EGL surface, as Android requires.
 - That needs a little Java (a `NativeActivity` subclass), compiled by
   `build-apk.sh` with `javac` and `d8`: still no Gradle.
-- Not yet: file dialogs (the system picker through the same Java class),
-  video (planned on Android's own MediaCodec, not GStreamer, which would
+- Files go through the system picker (Storage Access Framework), run by
+  the same Java class. Projects stay where the user keeps them: the
+  project path is the picker's `content://` URI, with lasting permission,
+  and Rust reads and writes it through a file descriptor the activity
+  opens. Images (and later videos) are copied into the app's own storage
+  instead, so the image loader and the future video decoder keep reading
+  plain paths, and a show can't lose a file or a permission mid-run.
+  The cost is a second copy of each file.
+- The picker is another activity, so Blotter goes to the background while
+  it is up and comes back rebuilt from its session. The request and its
+  answer are kept in `android.rs`, outside the app state, and picked up on
+  the first frame after.
+- The app runs full screen (immersive): the status and navigation bars
+  covered the editor's edges.
+- Not yet: the Back key (it does nothing; it could close popups and
+  prompts), video (planned on Android's own MediaCodec, not GStreamer, which would
   add about 100 MB), MIDI, and keeping the output going in the background.
 - Test builds are signed with a throwaway key made at build time, so an
   update needs uninstalling the previous one. A release key comes with a
