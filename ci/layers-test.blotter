@@ -1,0 +1,113 @@
+{
+ "blotter_project": 1,
+ "project": {
+  "surfaces": [
+   {
+    "id": 0,
+    "name": "Base",
+    "source": "TestPattern",
+    "corners": [
+     {
+      "x": 0.05,
+      "y": 0.05
+     },
+     {
+      "x": 0.95,
+      "y": 0.05
+     },
+     {
+      "x": 0.95,
+      "y": 0.6
+     },
+     {
+      "x": 0.05,
+      "y": 0.6
+     }
+    ],
+    "opacity": 1.0,
+    "visible": true,
+    "blend": "Normal",
+    "locked": true
+   },
+   {
+    "id": 1,
+    "name": "Add",
+    "source": "TestPattern",
+    "corners": [
+     {
+      "x": 0.05,
+      "y": 0.4
+     },
+     {
+      "x": 0.33,
+      "y": 0.4
+     },
+     {
+      "x": 0.33,
+      "y": 0.95
+     },
+     {
+      "x": 0.05,
+      "y": 0.95
+     }
+    ],
+    "opacity": 1.0,
+    "visible": true,
+    "blend": "Add"
+   },
+   {
+    "id": 2,
+    "name": "Multiply",
+    "source": "TestPattern",
+    "corners": [
+     {
+      "x": 0.36,
+      "y": 0.4
+     },
+     {
+      "x": 0.64,
+      "y": 0.4
+     },
+     {
+      "x": 0.64,
+      "y": 0.95
+     },
+     {
+      "x": 0.36,
+      "y": 0.95
+     }
+    ],
+    "opacity": 1.0,
+    "visible": true,
+    "blend": "Multiply"
+   },
+   {
+    "id": 3,
+    "name": "Screen",
+    "source": "TestPattern",
+    "corners": [
+     {
+      "x": 0.67,
+      "y": 0.4
+     },
+     {
+      "x": 0.95,
+      "y": 0.4
+     },
+     {
+      "x": 0.95,
+      "y": 0.95
+     },
+     {
+      "x": 0.67,
+      "y": 0.95
+     }
+    ],
+    "opacity": 1.0,
+    "visible": true,
+    "blend": "Screen"
+   }
+  ],
+  "next_id": 4
+ }
+}

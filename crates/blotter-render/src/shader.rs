@@ -28,6 +28,7 @@ uniform sampler2D u_mask; // R: union of "show only" masks, G: product of invert
 uniform float u_opacity;
 uniform float u_bgr;    // 1.0: texture bytes are B,G,R,A
 uniform float u_opaque; // 1.0: fourth byte is padding, not alpha
+uniform float u_multiply; // 1.0: multiply blend (see Renderer::set_blend)
 out vec4 o_color;
 
 void main() {
@@ -37,7 +38,12 @@ void main() {
     c.rgb = mix(c.rgb, c.bgr, u_bgr);
     c.a = mix(c.a, 1.0, u_opaque);
     vec2 m = texture(u_mask, v_uv).rg;
-    o_color = vec4(c.rgb, c.a * u_opacity * m.r * m.g);
+    float a = c.a * u_opacity * m.r * m.g;
+    // Premultiplied colour for normal, add and screen. Multiply instead
+    // outputs the factor the destination is multiplied by: white where the
+    // surface is transparent.
+    vec3 rgb = mix(c.rgb * a, mix(vec3(1.0), c.rgb, a), u_multiply);
+    o_color = vec4(rgb, a);
 }
 "#;
 

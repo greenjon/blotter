@@ -66,6 +66,10 @@ jobs:
             target/debug/blotter --smoke-frames 5 --gles --project ci/masks-test.blotter --dump-frame frames/masks-gles.png
           xvfb-run -a -s "-screen 0 1280x1024x24" \
             target/debug/blotter --smoke-frames 5 --project ci/input-test.blotter --dump-frame frames/input.png
+          xvfb-run -a -s "-screen 0 1280x1024x24" \
+            target/debug/blotter --smoke-frames 5 --project ci/layers-test.blotter --dump-frame frames/layers.png
+          xvfb-run -a -s "-screen 0 1280x1024x24" \
+            target/debug/blotter --smoke-frames 5 --gles --project ci/layers-test.blotter --dump-frame frames/layers-gles.png
 
       - name: Smoke test (Linux, PipeWire input)
         if: runner.os == 'Linux'
@@ -85,6 +89,7 @@ jobs:
           target/debug/blotter --smoke-frames 5 --project ci/mesh-test.blotter --dump-frame frames/mesh.png
           target/debug/blotter --smoke-frames 5 --project ci/masks-test.blotter --dump-frame frames/masks.png
           target/debug/blotter --smoke-frames 5 --project ci/input-test.blotter --dump-frame frames/input.png
+          target/debug/blotter --smoke-frames 5 --project ci/layers-test.blotter --dump-frame frames/layers.png
 
       - name: Upload rendered frames
         if: always() && runner.os != 'Windows'

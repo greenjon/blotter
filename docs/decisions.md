@@ -142,6 +142,20 @@ blotter         the binary: windows, event loop, mode selection
   (drags stop at the fold, and commands refuse a fold): a folded quad has no
   sensible perspective map.
 
+### Layers
+
+- Surfaces draw in list order, later on top. Hide, solo and lock are saved
+  with the project and undoable, so a restart comes back exactly as left.
+- Blend modes are fixed-function GL blending, with no extra passes or
+  framebuffer copies (which matters on Pi-class GPUs). The shader outputs
+  premultiplied colour: normal is `ONE, ONE_MINUS_SRC_ALPHA`, add is
+  `ONE, ONE`, screen is `ONE, ONE_MINUS_SRC_COLOR`. For multiply it outputs
+  `mix(1, colour, alpha)` with `ZERO, SRC_COLOR`.
+- Blending happens on the stored (gamma-encoded) values, like most video
+  software, not in linear light.
+- Lock is enforced by the editor, not by commands, so undo always works and
+  future live controls (MIDI, OSC) can still change looks.
+
 ### Colour
 
 - Blotter writes colours to the window unchanged. GLES under X11 can hand

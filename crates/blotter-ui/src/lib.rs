@@ -2,8 +2,8 @@
 //! it never changes the project or touches GL state itself.
 
 use blotter_core::{
-    Command, Homography, Interpolation, MAX_FEATHER, MAX_POINTS, Mask, MaskMode, Mesh, Project,
-    Source, Surface, SurfaceId, UNIT_SQUARE, Vec2,
+    BlendMode, Command, Homography, Interpolation, MAX_FEATHER, MAX_POINTS, Mask, MaskMode, Mesh,
+    Project, Source, Surface, SurfaceId, UNIT_SQUARE, Vec2,
 };
 use egui::{Color32, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Sense, Stroke};
 
@@ -189,22 +189,61 @@ impl Editor {
         });
         ui.separator();
 
-        ui.label("Surfaces");
-        for s in project.surfaces.iter().rev() {
+        ui.label("Surfaces (top first)");
+        let count = project.surfaces.len();
+        for (index, s) in project.surfaces.iter().enumerate().rev() {
             ui.horizontal(|ui| {
+                let id = s.id;
                 let mut visible = s.visible;
-                if ui.checkbox(&mut visible, "").changed() {
-                    actions.push(EditorAction::Apply(Command::SetVisible {
-                        id: s.id,
-                        visible,
-                    }));
+                if ui
+                    .checkbox(&mut visible, "")
+                    .on_hover_text("Show")
+                    .changed()
+                {
+                    actions.push(EditorAction::Apply(Command::SetVisible { id, visible }));
                 }
                 if ui
-                    .selectable_label(self.selected == Some(s.id), &s.name)
+                    .selectable_label(self.selected == Some(id), &s.name)
                     .clicked()
                 {
-                    self.selected = Some(s.id);
+                    self.selected = Some(id);
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let down = ui
+                        .add_enabled(
+                            index > 0,
+                            egui::Button::new(egui::RichText::new("▼").monospace()).small(),
+                        )
+                        .on_hover_text("Move down");
+                    if down.clicked() {
+                        let index = index - 1;
+                        actions.push(EditorAction::Apply(Command::MoveSurface { id, index }));
+                    }
+                    let up = ui
+                        .add_enabled(
+                            index + 1 < count,
+                            egui::Button::new(egui::RichText::new("▲").monospace()).small(),
+                        )
+                        .on_hover_text("Move up");
+                    if up.clicked() {
+                        let index = index + 1;
+                        actions.push(EditorAction::Apply(Command::MoveSurface { id, index }));
+                    }
+                    let lock = ui
+                        .selectable_label(s.locked, "L")
+                        .on_hover_text("Lock the mapping against edits");
+                    if lock.clicked() {
+                        let locked = !s.locked;
+                        actions.push(EditorAction::Apply(Command::SetLocked { id, locked }));
+                    }
+                    let solo = ui
+                        .selectable_label(s.solo, "S")
+                        .on_hover_text("Solo: show only soloed surfaces");
+                    if solo.clicked() {
+                        let solo = !s.solo;
+                        actions.push(EditorAction::Apply(Command::SetSolo { id, solo }));
+                    }
+                });
             });
         }
         ui.menu_button("Add surface", |ui| {
@@ -242,6 +281,17 @@ impl Editor {
             if r.changed() {
                 actions.push(gesture(&r, Command::SetOpacity { id, opacity }));
             }
+            let mut blend = s.blend;
+            egui::ComboBox::from_label("Blend")
+                .selected_text(blend.label())
+                .show_ui(ui, |ui| {
+                    for mode in BlendMode::ALL {
+                        ui.selectable_value(&mut blend, mode, mode.label());
+                    }
+                });
+            if blend != s.blend {
+                actions.push(EditorAction::Apply(Command::SetBlend { id, blend }));
+            }
             source_picker(ui, id, &s.source, info.pipewire_sources, actions);
             ui.horizontal(|ui| {
                 ui.label("Edit");
@@ -249,14 +299,19 @@ impl Editor {
                 ui.selectable_value(&mut self.edit_mode, EditMode::Masks, "Masks");
                 ui.selectable_value(&mut self.edit_mode, EditMode::Input, "Input");
             });
-            match self.edit_mode {
-                EditMode::Mesh => mesh_controls(ui, id, &s.mesh, actions),
-                EditMode::Masks => self.mask_controls(ui, s, actions),
-                EditMode::Input => input_controls(ui, s, actions),
+            if s.locked {
+                ui.label("Locked (L in the list): the mapping can't be changed.");
             }
-            if ui.button("Remove surface").clicked() {
-                actions.push(EditorAction::Apply(Command::RemoveSurface { id }));
-            }
+            ui.add_enabled_ui(!s.locked, |ui| {
+                match self.edit_mode {
+                    EditMode::Mesh => mesh_controls(ui, id, &s.mesh, actions),
+                    EditMode::Masks => self.mask_controls(ui, s, actions),
+                    EditMode::Input => input_controls(ui, s, actions),
+                }
+                if ui.button("Remove surface").clicked() {
+                    actions.push(EditorAction::Apply(Command::RemoveSurface { id }));
+                }
+            });
         }
         ui.separator();
         self.output_controls(ui, info, actions);
@@ -343,7 +398,7 @@ impl Editor {
         let painter = ui.painter_at(rect);
 
         // Selected surface last, so its handles win when they overlap others.
-        let mut order: Vec<_> = project.surfaces.iter().filter(|s| s.visible).collect();
+        let mut order: Vec<_> = project.drawn_surfaces().collect();
         order.sort_by_key(|s| Some(s.id) == self.selected);
 
         for s in order {
@@ -366,6 +421,10 @@ impl Editor {
             } else {
                 let pts = s.corners.map(to_screen).to_vec();
                 painter.add(egui::Shape::closed_line(pts, Stroke::new(1.0, colour)));
+            }
+
+            if s.locked {
+                continue; // Outline only: no handles to bump.
             }
 
             if selected
@@ -508,7 +567,7 @@ impl Editor {
                 .filter(|&start| inside_quad(selected.input.map(to_screen), start))
                 .map(|start| (selected.input, start));
         }
-        if !background.dragged() {
+        if !background.dragged() || selected.locked {
             self.moving_input = None;
         }
         if let Some((start_input, start)) = self.moving_input
@@ -537,6 +596,9 @@ impl Editor {
             egui::FontId::proportional(12.0),
             colour,
         );
+        if selected.locked {
+            return;
+        }
         for (corner, centre) in quad.into_iter().enumerate() {
             let hit = Rect::from_center_size(centre, egui::Vec2::splat(HANDLE_RADIUS * 3.0));
             let r = ui.interact(
@@ -589,7 +651,7 @@ impl Editor {
                     m.mode = mode;
                     actions.push(EditorAction::Apply(Command::SetMask { id, index, mask: m }));
                 }
-                if ui.small_button("🗙").on_hover_text("Delete mask").clicked() {
+                if ui.small_button("×").on_hover_text("Delete mask").clicked() {
                     actions.push(EditorAction::Apply(Command::RemoveMask { id, index }));
                 }
             });

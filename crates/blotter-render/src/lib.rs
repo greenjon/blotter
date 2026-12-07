@@ -11,7 +11,7 @@ mod test_pattern;
 
 use std::collections::{BTreeSet, HashMap};
 
-use blotter_core::{Homography, Mesh, Project, Source, SurfaceId, UNIT_SQUARE, Vec2};
+use blotter_core::{BlendMode, Homography, Mesh, Project, Source, SurfaceId, UNIT_SQUARE, Vec2};
 use glow::HasContext;
 
 /// Which GL variant the context is. Chooses the shader `#version` header.
@@ -77,6 +77,7 @@ pub struct Renderer {
     u_texture: Option<glow::UniformLocation>,
     u_bgr: Option<glow::UniformLocation>,
     u_opaque: Option<glow::UniformLocation>,
+    u_multiply: Option<glow::UniformLocation>,
 }
 
 impl Renderer {
@@ -99,6 +100,7 @@ impl Renderer {
                 u_texture: gl.get_uniform_location(program, "u_texture"),
                 u_bgr: gl.get_uniform_location(program, "u_bgr"),
                 u_opaque: gl.get_uniform_location(program, "u_opaque"),
+                u_multiply: gl.get_uniform_location(program, "u_multiply"),
                 program,
                 meshes: HashMap::new(),
                 masks: mask::MaskRenderer::new(gl, flavor)?,
@@ -181,7 +183,7 @@ impl Renderer {
         // SAFETY: GL calls on a current context using objects owned by `self`.
         unsafe {
             self.begin(gl, viewport);
-            for surface in project.surfaces.iter().filter(|s| s.visible) {
+            for surface in project.drawn_surfaces() {
                 let Some(h) = Homography::unit_square_to_quad(surface.corners.map(to_ndc)) else {
                     continue; // Degenerate or folded quad: nothing sensible to draw.
                 };
@@ -198,6 +200,7 @@ impl Renderer {
                     input,
                     mask: self.masks.texture(surface.id),
                     opacity: surface.opacity,
+                    blend: surface.blend,
                 };
                 self.draw_quad(gl, &surface.source, &quad);
             }
@@ -221,6 +224,7 @@ impl Renderer {
                 input: IDENTITY,
                 mask: self.masks.white(),
                 opacity: 1.0,
+                blend: BlendMode::Normal,
             };
             self.draw_quad(gl, source, &quad);
             Self::end(gl);
@@ -249,12 +253,6 @@ impl Renderer {
             gl.disable(glow::CULL_FACE);
             gl.enable(glow::BLEND);
             gl.blend_equation(glow::FUNC_ADD);
-            gl.blend_func_separate(
-                glow::SRC_ALPHA,
-                glow::ONE_MINUS_SRC_ALPHA,
-                glow::ONE,
-                glow::ONE_MINUS_SRC_ALPHA,
-            );
 
             gl.use_program(Some(self.program));
             gl.active_texture(glow::TEXTURE0);
@@ -283,8 +281,29 @@ impl Renderer {
             gl.uniform_matrix_3_f32_slice(self.u_homography.as_ref(), false, &q.homography.0);
             gl.uniform_matrix_3_f32_slice(self.u_input.as_ref(), false, &q.input.0);
             gl.uniform_1_f32(self.u_opacity.as_ref(), q.opacity);
+            self.set_blend(gl, q.blend);
             gl.bind_vertex_array(Some(q.vao));
             gl.draw_elements(glow::TRIANGLES, q.index_count, glow::UNSIGNED_INT, 0);
+        }
+    }
+
+    /// Blend state for a mode. The shader outputs premultiplied colour (or,
+    /// for multiply, the factor to multiply by), so every mode is a single
+    /// fixed-function blend. Alpha always accumulates as "over".
+    ///
+    /// # Safety
+    /// A GL context must be current, with this renderer's program in use.
+    unsafe fn set_blend(&self, gl: &glow::Context, blend: BlendMode) {
+        let (src, dst) = match blend {
+            BlendMode::Normal => (glow::ONE, glow::ONE_MINUS_SRC_ALPHA),
+            BlendMode::Add => (glow::ONE, glow::ONE),
+            BlendMode::Screen => (glow::ONE, glow::ONE_MINUS_SRC_COLOR),
+            BlendMode::Multiply => (glow::ZERO, glow::SRC_COLOR),
+        };
+        let multiply = f32::from(u8::from(blend == BlendMode::Multiply));
+        unsafe {
+            gl.uniform_1_f32(self.u_multiply.as_ref(), multiply);
+            gl.blend_func_separate(src, dst, glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
         }
     }
 
@@ -327,6 +346,7 @@ struct DrawQuad {
     input: Homography,
     mask: glow::Texture,
     opacity: f32,
+    blend: BlendMode,
 }
 
 /// A surface's tessellated mesh on the GPU.

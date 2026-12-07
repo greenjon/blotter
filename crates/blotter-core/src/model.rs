@@ -45,6 +45,44 @@ pub struct Surface {
     pub input: [Vec2; 4],
     pub opacity: f32,
     pub visible: bool,
+    /// How the surface combines with the surfaces under it.
+    #[serde(default)]
+    pub blend: BlendMode,
+    /// While any visible surface is soloed, only soloed surfaces are drawn.
+    #[serde(default)]
+    pub solo: bool,
+    /// Protects the mapping (corners, mesh, masks, input region) from
+    /// accidental edits in the editor. Looks (source, opacity, blend) stay
+    /// adjustable for live use.
+    #[serde(default)]
+    pub locked: bool,
+}
+
+/// How a surface's colour combines with what is already drawn under it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BlendMode {
+    /// Covers what is under it, by its opacity.
+    #[default]
+    Normal,
+    /// Adds light: brighter where surfaces overlap.
+    Add,
+    /// Darkens what is under it: white leaves it unchanged, black blacks it out.
+    Multiply,
+    /// Lightens what is under it, more gently than Add.
+    Screen,
+}
+
+impl BlendMode {
+    pub const ALL: [Self; 4] = [Self::Normal, Self::Add, Self::Multiply, Self::Screen];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "Normal",
+            Self::Add => "Add",
+            Self::Multiply => "Multiply",
+            Self::Screen => "Screen",
+        }
+    }
 }
 
 impl Surface {
@@ -64,6 +102,9 @@ impl Surface {
             input: UNIT_SQUARE,
             opacity: 1.0,
             visible: true,
+            blend: BlendMode::Normal,
+            solo: false,
+            locked: false,
         }
     }
 
@@ -137,5 +178,14 @@ impl Project {
 
     pub(crate) fn index_of(&self, id: SurfaceId) -> Option<usize> {
         self.surfaces.iter().position(|s| s.id == id)
+    }
+
+    /// The surfaces to draw, bottom first: visible ones, and only soloed
+    /// ones while any visible surface is soloed.
+    pub fn drawn_surfaces(&self) -> impl Iterator<Item = &Surface> {
+        let soloing = self.surfaces.iter().any(|s| s.visible && s.solo);
+        self.surfaces
+            .iter()
+            .filter(move |s| s.visible && (s.solo || !soloing))
     }
 }

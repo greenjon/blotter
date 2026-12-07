@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::geom::{Vec2, clamp_unit, is_convex_quad};
 use crate::mask::Mask;
 use crate::mesh::Mesh;
-use crate::model::{Project, Source, Surface, SurfaceId};
+use crate::model::{BlendMode, Project, Source, Surface, SurfaceId};
 
 /// A change to a [`Project`]. Every edit goes through a command, so every edit
 /// can be undone, logged, or sent to a remote render node.
@@ -24,6 +24,24 @@ pub enum Command {
     },
     RemoveSurface {
         id: SurfaceId,
+    },
+    /// Move a surface to `index` in the drawing order (clamped); higher
+    /// indices draw on top.
+    MoveSurface {
+        id: SurfaceId,
+        index: usize,
+    },
+    SetBlend {
+        id: SurfaceId,
+        blend: BlendMode,
+    },
+    SetSolo {
+        id: SurfaceId,
+        solo: bool,
+    },
+    SetLocked {
+        id: SurfaceId,
+        locked: bool,
     },
     SetCorner {
         id: SurfaceId,
@@ -150,6 +168,28 @@ impl Command {
                 let index = project.index_of(id).ok_or(missing(id))?;
                 let surface = project.surfaces.remove(index);
                 InsertSurface { surface, index }
+            }
+            MoveSurface { id, index } => {
+                let old = project.index_of(id).ok_or(missing(id))?;
+                let surface = project.surfaces.remove(old);
+                let index = index.min(project.surfaces.len());
+                project.surfaces.insert(index, surface);
+                MoveSurface { id, index: old }
+            }
+            SetBlend { id, blend } => {
+                let s = project.surface_mut(id).ok_or(missing(id))?;
+                let old = std::mem::replace(&mut s.blend, blend);
+                SetBlend { id, blend: old }
+            }
+            SetSolo { id, solo } => {
+                let s = project.surface_mut(id).ok_or(missing(id))?;
+                let old = std::mem::replace(&mut s.solo, solo);
+                SetSolo { id, solo: old }
+            }
+            SetLocked { id, locked } => {
+                let s = project.surface_mut(id).ok_or(missing(id))?;
+                let old = std::mem::replace(&mut s.locked, locked);
+                SetLocked { id, locked: old }
             }
             SetCorner { id, corner, pos } => {
                 if corner >= 4 {
@@ -668,5 +708,65 @@ mod tests {
         assert!(h.undo(&mut p));
         assert_eq!(p.surfaces[0].input, full);
         assert!(!h.can_undo());
+    }
+
+    #[test]
+    fn layer_commands() {
+        let mut p = Project::default();
+        let mut h = History::default();
+        for name in ["a", "b", "c"] {
+            let cmd = Command::NewSurface {
+                name: name.into(),
+                masks: vec![],
+            };
+            h.apply(&mut p, cmd).unwrap();
+        }
+        let order = |p: &Project| {
+            p.surfaces
+                .iter()
+                .map(|s| s.name.clone())
+                .collect::<String>()
+        };
+        let a = p.surfaces[0].id;
+        let c = p.surfaces[2].id;
+        h.apply(&mut p, Command::MoveSurface { id: a, index: 9 })
+            .unwrap();
+        assert_eq!(order(&p), "bca");
+        h.apply(
+            &mut p,
+            Command::SetBlend {
+                id: a,
+                blend: BlendMode::Add,
+            },
+        )
+        .unwrap();
+        h.apply(&mut p, Command::SetSolo { id: c, solo: true })
+            .unwrap();
+        let drawn: Vec<_> = p.drawn_surfaces().map(|s| s.name.as_str()).collect();
+        assert_eq!(drawn, ["c"]);
+        // A hidden soloed surface doesn't silence the others.
+        h.apply(
+            &mut p,
+            Command::SetVisible {
+                id: c,
+                visible: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(p.drawn_surfaces().count(), 2);
+        h.apply(
+            &mut p,
+            Command::SetLocked {
+                id: a,
+                locked: true,
+            },
+        )
+        .unwrap();
+        for _ in 0..5 {
+            h.undo(&mut p);
+        }
+        assert_eq!(order(&p), "abc");
+        assert_eq!(p.surfaces[0].blend, BlendMode::Normal);
+        assert!(!p.surfaces[0].locked && !p.surfaces[2].solo);
     }
 }
