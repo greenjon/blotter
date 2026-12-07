@@ -1,0 +1,11 @@
+[package]
+name = "blotter-ui"
+description = "Blotter egui editor"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+blotter-core.workspace = true
+egui = { version = "0.38.0", features = ["default_fonts"] }

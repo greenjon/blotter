@@ -1,0 +1,82 @@
+//! Shaders are written in the GLSL ES 3.00 subset with no `#version` line.
+//! [`link`] prepends the right header for the context, so one source runs on
+//! desktop GL 3.3 core and on GLES 3.0. See docs/decisions.md.
+
+use glow::HasContext;
+
+use crate::GlFlavor;
+
+pub const WARP_VERT: &str = r#"
+layout(location = 0) in vec2 a_uv;
+uniform mat3 u_homography;
+out vec2 v_uv;
+
+void main() {
+    v_uv = a_uv;
+    vec3 p = u_homography * vec3(a_uv, 1.0);
+    // Passing w through gives perspective-correct interpolation of v_uv.
+    gl_Position = vec4(p.xy, 0.0, p.z);
+}
+"#;
+
+pub const WARP_FRAG: &str = r#"
+in vec2 v_uv;
+uniform sampler2D u_texture;
+uniform float u_opacity;
+out vec4 o_color;
+
+void main() {
+    vec4 c = texture(u_texture, v_uv);
+    o_color = vec4(c.rgb, c.a * u_opacity);
+}
+"#;
+
+fn header(flavor: GlFlavor) -> &'static str {
+    match flavor {
+        GlFlavor::Core33 => "#version 330 core\n",
+        GlFlavor::Es30 => "#version 300 es\nprecision highp float;\n",
+    }
+}
+
+/// Compiles and links a program.
+///
+/// # Safety
+/// A GL context must be current.
+pub unsafe fn link(
+    gl: &glow::Context,
+    flavor: GlFlavor,
+    vert: &str,
+    frag: &str,
+) -> Result<glow::Program, String> {
+    unsafe {
+        let program = gl.create_program()?;
+        let mut shaders = Vec::new();
+        for (kind, src) in [(glow::VERTEX_SHADER, vert), (glow::FRAGMENT_SHADER, frag)] {
+            let shader = gl.create_shader(kind)?;
+            gl.shader_source(shader, &format!("{}{}", header(flavor), src));
+            gl.compile_shader(shader);
+            if !gl.get_shader_compile_status(shader) {
+                let log = gl.get_shader_info_log(shader);
+                gl.delete_shader(shader);
+                for s in shaders {
+                    gl.delete_shader(s);
+                }
+                gl.delete_program(program);
+                return Err(format!("shader compile failed: {log}"));
+            }
+            gl.attach_shader(program, shader);
+            shaders.push(shader);
+        }
+        gl.link_program(program);
+        for shader in shaders {
+            gl.detach_shader(program, shader);
+            gl.delete_shader(shader);
+        }
+        if !gl.get_program_link_status(program) {
+            let log = gl.get_program_info_log(program);
+            gl.delete_program(program);
+            return Err(format!("program link failed: {log}"));
+        }
+        Ok(program)
+    }
+}

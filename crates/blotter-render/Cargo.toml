@@ -1,0 +1,11 @@
+[package]
+name = "blotter-render"
+description = "Blotter OpenGL / OpenGL ES renderer"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+blotter-core.workspace = true
+glow = "0.17"

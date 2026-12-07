@@ -1,0 +1,13 @@
+[package]
+name = "blotter-core"
+description = "Blotter project model and commands"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"

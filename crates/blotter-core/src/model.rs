@@ -1,0 +1,90 @@
+use serde::{Deserialize, Serialize};
+
+use crate::geom::Vec2;
+
+/// Stable identifier for a surface within a project.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct SurfaceId(pub u32);
+
+/// Where a surface's pixels come from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Source {
+    /// Built-in calibration pattern.
+    TestPattern,
+    // Planned: PipeWire, Syphon, Spout, Ndi, VideoFile.
+}
+
+/// A mapped surface: a source drawn into a quad on the output.
+///
+/// Corner positions are in normalized output coordinates: `(0, 0)` is the
+/// output's top-left, `(1, 1)` its bottom-right. Corners may go outside 0..1.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Surface {
+    pub id: SurfaceId,
+    pub name: String,
+    pub source: Source,
+    /// Top-left, top-right, bottom-right, bottom-left (of the source image).
+    pub corners: [Vec2; 4],
+    pub opacity: f32,
+    pub visible: bool,
+}
+
+impl Surface {
+    pub fn new(id: SurfaceId, name: impl Into<String>) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            source: Source::TestPattern,
+            corners: [
+                Vec2::new(0.25, 0.25),
+                Vec2::new(0.75, 0.25),
+                Vec2::new(0.75, 0.75),
+                Vec2::new(0.25, 0.75),
+            ],
+            opacity: 1.0,
+            visible: true,
+        }
+    }
+}
+
+/// Everything that describes a mapping setup. Surfaces draw in list order:
+/// later surfaces draw on top.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    pub surfaces: Vec<Surface>,
+    next_id: u32,
+}
+
+impl Project {
+    /// A new project with one surface, so there is something to see.
+    pub fn with_default_surface() -> Self {
+        let mut p = Self::default();
+        let id = p.allocate_id();
+        p.surfaces.push(Surface::new(id, "Surface 1"));
+        p
+    }
+
+    /// Reserves an id that no surface in this project has used.
+    pub fn allocate_id(&mut self) -> SurfaceId {
+        let id = SurfaceId(self.next_id);
+        self.next_id += 1;
+        id
+    }
+
+    /// Makes sure future ids are greater than `id`.
+    pub(crate) fn reserve_id(&mut self, id: SurfaceId) {
+        self.next_id = self.next_id.max(id.0 + 1);
+    }
+
+    pub fn surface(&self, id: SurfaceId) -> Option<&Surface> {
+        self.surfaces.iter().find(|s| s.id == id)
+    }
+
+    pub(crate) fn surface_mut(&mut self, id: SurfaceId) -> Option<&mut Surface> {
+        self.surfaces.iter_mut().find(|s| s.id == id)
+    }
+
+    pub(crate) fn index_of(&self, id: SurfaceId) -> Option<usize> {
+        self.surfaces.iter().position(|s| s.id == id)
+    }
+}

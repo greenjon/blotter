@@ -1,0 +1,13 @@
+//! Blotter's project model: the single source of truth for what is mapped where.
+//!
+//! The model only changes through [`Command`]s. Applying a command returns its
+//! inverse, which [`History`] keeps for undo/redo. A remote editor can send the
+//! same commands over the network.
+
+mod command;
+mod geom;
+mod model;
+
+pub use command::{Command, CommandError, History};
+pub use geom::{Homography, Vec2};
+pub use model::{Project, Source, Surface, SurfaceId};

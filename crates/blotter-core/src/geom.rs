@@ -1,0 +1,129 @@
+use serde::{Deserialize, Serialize};
+
+/// A 2D point or vector.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Vec2 {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Vec2 {
+    pub const fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
+}
+
+/// A projective map of the plane, stored as a 3x3 matrix in column-major
+/// order (the layout `glUniformMatrix3fv` expects without transposing).
+///
+/// Maps `(u, v)` to `((a u + b v + c) / w, (d u + e v + f) / w)`, where
+/// `w = g u + h v + 1`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Homography(pub [f32; 9]);
+
+impl Homography {
+    /// The map that sends the unit square's corners `(0,0), (1,0), (1,1), (0,1)`
+    /// to `quad[0..4]`, in that order. Returns `None` if the quad is degenerate.
+    ///
+    /// Uses Heckbert's closed form ("Fundamentals of Texture Mapping and Image
+    /// Warping", 1989), computed in f64.
+    pub fn unit_square_to_quad(quad: [Vec2; 4]) -> Option<Self> {
+        let [x0, x1, x2, x3] = quad.map(|p| f64::from(p.x));
+        let [y0, y1, y2, y3] = quad.map(|p| f64::from(p.y));
+
+        let dx1 = x1 - x2;
+        let dx2 = x3 - x2;
+        let dx3 = x0 - x1 + x2 - x3;
+        let dy1 = y1 - y2;
+        let dy2 = y3 - y2;
+        let dy3 = y0 - y1 + y2 - y3;
+
+        let det = dx1 * dy2 - dx2 * dy1;
+        if det.abs() < 1e-12 {
+            return None;
+        }
+        let g = (dx3 * dy2 - dx2 * dy3) / det;
+        let h = (dx1 * dy3 - dx3 * dy1) / det;
+
+        let a = x1 - x0 + g * x1;
+        let b = x3 - x0 + h * x3;
+        let c = x0;
+        let d = y1 - y0 + g * y1;
+        let e = y3 - y0 + h * y3;
+        let f = y0;
+
+        let m = [a, d, g, b, e, h, c, f, 1.0].map(|v| v as f32);
+        m.iter().all(|v| v.is_finite()).then_some(Self(m))
+    }
+
+    /// Applies the map to a point. Returns `None` where the map goes to infinity.
+    pub fn apply(&self, p: Vec2) -> Option<Vec2> {
+        let m = &self.0;
+        let x = m[0] * p.x + m[3] * p.y + m[6];
+        let y = m[1] * p.x + m[4] * p.y + m[7];
+        let w = m[2] * p.x + m[5] * p.y + m[8];
+        (w.abs() > f32::EPSILON).then(|| Vec2::new(x / w, y / w))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(a: Vec2, b: Vec2) -> bool {
+        (a.x - b.x).abs() < 1e-4 && (a.y - b.y).abs() < 1e-4
+    }
+
+    const UNIT: [Vec2; 4] = [
+        Vec2::new(0.0, 0.0),
+        Vec2::new(1.0, 0.0),
+        Vec2::new(1.0, 1.0),
+        Vec2::new(0.0, 1.0),
+    ];
+
+    #[test]
+    fn identity_for_unit_square() {
+        let h = Homography::unit_square_to_quad(UNIT).unwrap();
+        for p in UNIT {
+            assert!(close(h.apply(p).unwrap(), p));
+        }
+    }
+
+    #[test]
+    fn corners_map_to_quad() {
+        let quad = [
+            Vec2::new(-0.8, 0.7),
+            Vec2::new(0.6, 0.9),
+            Vec2::new(0.9, -0.5),
+            Vec2::new(-0.7, -0.8),
+        ];
+        let h = Homography::unit_square_to_quad(quad).unwrap();
+        for (src, dst) in UNIT.iter().zip(quad) {
+            assert!(close(h.apply(*src).unwrap(), dst), "{src:?} -> {dst:?}");
+        }
+    }
+
+    #[test]
+    fn centre_maps_to_diagonal_intersection() {
+        // A trapezoid: the image of the square's centre is where the diagonals cross,
+        // not the average of the corners. That is what makes the warp perspective-correct.
+        let quad = [
+            Vec2::new(0.0, 0.0),
+            Vec2::new(4.0, 0.0),
+            Vec2::new(3.0, 2.0),
+            Vec2::new(1.0, 2.0),
+        ];
+        let h = Homography::unit_square_to_quad(quad).unwrap();
+        // Diagonals (0,0)-(3,2) and (4,0)-(1,2) cross at (2, 4/3).
+        assert!(close(
+            h.apply(Vec2::new(0.5, 0.5)).unwrap(),
+            Vec2::new(2.0, 4.0 / 3.0)
+        ));
+    }
+
+    #[test]
+    fn degenerate_quad_is_rejected() {
+        let p = Vec2::new(0.3, 0.3);
+        assert!(Homography::unit_square_to_quad([p; 4]).is_none());
+    }
+}

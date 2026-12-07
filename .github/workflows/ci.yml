@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_LOG: info
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux x86_64, os: ubuntu-24.04 }
+          - { name: Linux arm64, os: ubuntu-24.04-arm }
+          - { name: macOS arm64, os: macos-latest }
+          - { name: Windows x86_64, os: windows-latest }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libgl1-mesa-dri libegl1 libgles2 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2
+
+      - name: Format
+        if: matrix.os == 'ubuntu-24.04'
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --locked
+      - name: Build
+        run: cargo build --workspace --locked
+
+      # Smoke tests open a real window, draw a few frames with the test
+      # pattern, and check the preview actually rendered.
+      - name: Smoke test (Linux, GL 3.3 core and GLES 3.0, Mesa llvmpipe)
+        if: runner.os == 'Linux'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          mkdir -p frames
+          xvfb-run -a -s "-screen 0 1280x1024x24" \
+            target/debug/blotter --smoke-frames 5 --dump-frame frames/core.png
+          xvfb-run -a -s "-screen 0 1280x1024x24" \
+            target/debug/blotter --smoke-frames 5 --gles --dump-frame frames/gles.png
+
+      # macOS runners are VMs without GPU access, so OpenGL may not be
+      # available. Report, but don't fail the build, until we know.
+      - name: Smoke test (macOS)
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        run: |
+          mkdir -p frames
+          target/debug/blotter --smoke-frames 5 --dump-frame frames/core.png
+
+      - name: Upload rendered frames
+        if: always() && runner.os != 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: frames-${{ matrix.os }}
+          path: frames/
+          if-no-files-found: ignore
+
+      # Windows runners only have GDI's OpenGL 1.1. A software GL (Mesa for
+      # Windows) is needed for a smoke test; build-only for now.

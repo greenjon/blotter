@@ -1,0 +1,21 @@
+[package]
+name = "blotter"
+description = "Projection mapping"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+blotter-core.workspace = true
+blotter-render.workspace = true
+blotter-ui.workspace = true
+egui = "0.38.0"
+egui_glow = { version = "0.38.0", features = ["winit"] }
+env_logger = "0.11.12"
+glow = "0.17"
+glutin = "0.32.3"
+glutin-winit = "0.5.0"
+log = "0.4.35"
+png = "0.18.1"
+winit = "0.30.13"
