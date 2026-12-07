@@ -57,11 +57,9 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x1024x24" \
             target/debug/blotter --smoke-frames 5 --gles --dump-frame frames/gles.png
 
-      # macOS runners are VMs without GPU access, so OpenGL may not be
-      # available. Report, but don't fail the build, until we know.
-      - name: Smoke test (macOS)
+      # macOS runners have no GPU; this runs on Apple's software renderer.
+      - name: Smoke test (macOS, GL 4.1 core, Apple Software Renderer)
         if: runner.os == 'macOS'
-        continue-on-error: true
         run: |
           mkdir -p frames
           target/debug/blotter --smoke-frames 5 --dump-frame frames/core.png
