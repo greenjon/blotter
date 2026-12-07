@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- A NativeActivity app: no Java code, the activity loads libblotter.so
+<!-- The activity is NativeActivity with a little Java on top
+     (BlotterActivity: the second-display output); it loads libblotter.so
      and calls android_main. VERSION_CODE and VERSION_NAME are filled in by
      build-apk.sh. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
@@ -12,10 +13,10 @@
   <uses-permission android:name="android.permission.INTERNET"/>
   <application
       android:label="Blotter"
-      android:hasCode="false"
+      android:hasCode="true"
       android:extractNativeLibs="false">
     <activity
-        android:name="android.app.NativeActivity"
+        android:name=".BlotterActivity"
         android:exported="true"
         android:launchMode="singleTask"
         android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|density|uiMode|navigation">

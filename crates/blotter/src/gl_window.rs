@@ -26,10 +26,12 @@ pub struct Gl {
 }
 
 /// A window and its GL surface. Drop it while its [`Gl`] is still alive.
-pub struct GlWindow {
+/// `W` is a winit window, or on Android the native window of a second
+/// display.
+pub struct GlWindow<W = Window> {
     // Field order matters: the surface must drop before the window.
     surface: Surface<WindowSurface>,
-    pub window: Window,
+    pub window: W,
 }
 
 impl Gl {
@@ -99,8 +101,34 @@ impl Gl {
         Ok(GlWindow { surface, window })
     }
 
+    /// Makes a GL surface for a native window that isn't winit's (Android's
+    /// second display). The caller keeps the window alive for as long as
+    /// the returned [`GlWindow`].
+    #[cfg(target_os = "android")]
+    pub fn create_native_window<W>(
+        &self,
+        window: W,
+        handle: winit::raw_window_handle::RawWindowHandle,
+        size: PhysicalSize<u32>,
+    ) -> Result<GlWindow<W>, Box<dyn Error>> {
+        let (w, h) = (
+            NonZeroU32::new(size.width).ok_or("zero width")?,
+            NonZeroU32::new(size.height).ok_or("zero height")?,
+        );
+        let attributes = glutin::surface::SurfaceAttributesBuilder::<WindowSurface>::new()
+            .with_srgb(Some(false))
+            .build(handle, w, h);
+        // SAFETY: the caller keeps the native window alive with the surface.
+        let surface = unsafe {
+            self.config
+                .display()
+                .create_window_surface(&self.config, &attributes)?
+        };
+        Ok(GlWindow { surface, window })
+    }
+
     /// Directs GL drawing to `window`.
-    pub fn make_current(&self, window: &GlWindow) -> bool {
+    pub fn make_current<W>(&self, window: &GlWindow<W>) -> bool {
         match self.context.make_current(&window.surface) {
             Ok(()) => true,
             Err(e) => {
@@ -111,7 +139,7 @@ impl Gl {
     }
 
     /// Makes `window` current and sets whether its buffer swaps wait for vblank.
-    pub fn set_vsync(&self, window: &GlWindow, on: bool) {
+    pub fn set_vsync<W>(&self, window: &GlWindow<W>, on: bool) {
         if !self.make_current(window) {
             return;
         }
@@ -132,14 +160,14 @@ impl Gl {
         unsafe { glow::Context::from_loader_function_cstr(|name| display.get_proc_address(name)) }
     }
 
-    pub fn resize(&self, window: &GlWindow, size: PhysicalSize<u32>) {
+    pub fn resize<W>(&self, window: &GlWindow<W>, size: PhysicalSize<u32>) {
         if let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) {
             window.surface.resize(&self.context, w, h);
         }
     }
 
     /// Presents `window`, which must be current.
-    pub fn swap_buffers(&self, window: &GlWindow) {
+    pub fn swap_buffers<W>(&self, window: &GlWindow<W>) {
         if let Err(e) = window.surface.swap_buffers(&self.context) {
             log::error!("swap_buffers failed: {e}");
         }

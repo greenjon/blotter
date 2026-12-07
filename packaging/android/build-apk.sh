@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds an Android APK of Blotter with only the SDK and NDK: no Gradle.
+# Builds an Android APK of Blotter with only the SDK, the NDK and a JDK
+# (javac from JAVA_HOME, else the PATH): no Gradle.
 #   packaging/android/build-apk.sh <output dir> [abi ...]
 # ABIs: arm64-v8a (phones, tablets, TV boxes; the default) and x86_64 (the
 # emulator). Needs ANDROID_HOME (default ~/Android/Sdk) with an NDK,
@@ -50,6 +51,13 @@ sed -e "s/VERSION_CODE/$CODE/" -e "s/VERSION_NAME/$VERSION/" \
   packaging/android/AndroidManifest.xml > "$WORK/AndroidManifest.xml"
 "$TOOLS/aapt2" link -o "$WORK/base.apk" --manifest "$WORK/AndroidManifest.xml" \
   -I "$PLATFORM/android.jar"
+# The Java part (the second-display output), compiled to dex.
+mkdir -p "$WORK/classes" "$WORK/dex"
+"${JAVA_HOME:+$JAVA_HOME/bin/}javac" -source 11 -target 11 -nowarn -classpath "$PLATFORM/android.jar" -d "$WORK/classes" \
+  $(find packaging/android/java -name '*.java')
+"$TOOLS/d8" --min-api "$API" --lib "$PLATFORM/android.jar" --output "$WORK/dex" \
+  $(find "$WORK/classes" -name '*.class')
+(cd "$WORK/dex" && zip -q "$WORK/base.apk" classes.dex)
 # Native libraries stay uncompressed and page-aligned, so Android maps
 # them straight from the APK.
 (cd "$WORK/apk" && zip -q -0 -r "$WORK/base.apk" lib)

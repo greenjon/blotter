@@ -78,14 +78,16 @@ including the smoke-test options CI uses. In the output window, Esc closes it.
 ## Android
 
 `packaging/android/build-apk.sh dist arm64-v8a` builds an APK with the
-Android SDK and NDK (no Gradle; add `x86_64` for the emulator, and
+Android SDK, NDK and a JDK (no Gradle; add `x86_64` for the emulator, and
 `rustup target add aarch64-linux-android x86_64-linux-android` first).
 
-So far the Android build is the editor on the device's screen, with the
-built-in sources (test pattern, grid, solid colours), scenes, OSC and the
-phone remote, and it resumes the last session like the desktop. Not yet:
-opening and saving files, images and video files, a separate output on a
-second display (HDMI), and live inputs.
+The editor runs on the device's screen, and the projector output goes to
+a second display by itself: HDMI or USB-C (on devices with video out) or
+wireless casting. With built-in sources (test pattern, grid, solid
+colours), scenes, OSC and the phone remote, and it resumes the last
+session like the desktop. Not yet: opening and saving files, images and
+video files, and live inputs. The output stops while Blotter is in the
+background.
 
 ## Show control
 

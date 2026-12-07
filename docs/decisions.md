@@ -370,9 +370,19 @@ blotter         the binary: windows, event loop, mode selection
   Rather than keep GL objects alive across that, Blotter saves and shuts
   down on `suspended` and starts again from the autosaved session on
   `resumed`, which the desktop already does after a crash.
-- Not yet: file dialogs (needs the system picker through JNI), GStreamer
-  video (needs the GStreamer Android binaries), MIDI, and a second window
-  for an HDMI output (Android's Presentation API).
+- The projector output is a second display (HDMI, USB-C, wireless),
+  found by `BlotterActivity.java` through `DisplayManager` and shown with a
+  `Presentation`; the first presentation display gets the output, with no
+  choosing, since devices rarely have more than one. Its `SurfaceView`
+  surface comes to Rust through JNI as an `ANativeWindow`, and gets an
+  EGL surface from the same context as the editor's. winit can't help:
+  on Android it has one window. `surfaceDestroyed` blocks (up to 2 s)
+  until the event loop has dropped its EGL surface, as Android requires.
+- That needs a little Java (a `NativeActivity` subclass), compiled by
+  `build-apk.sh` with `javac` and `d8`: still no Gradle.
+- Not yet: file dialogs (the system picker through the same Java class),
+  video (planned on Android's own MediaCodec, not GStreamer, which would
+  add about 100 MB), MIDI, and keeping the output going in the background.
 - Test builds are signed with a throwaway key made at build time, so an
   update needs uninstalling the previous one. A release key comes with a
   real release.

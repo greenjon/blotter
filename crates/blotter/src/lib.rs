@@ -2,6 +2,8 @@
 //! loop. `main.rs` starts it on the desktop; on Android the system calls
 //! `android_main`.
 
+#[cfg(target_os = "android")]
+mod android;
 mod args;
 mod autostart;
 mod control;
@@ -103,6 +105,15 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
 /// Runs the application until it quits; returns the exit code.
 fn run(event_loop: EventLoop<UserEvent>, args: Args) -> i32 {
     let proxy = event_loop.create_proxy();
+    #[cfg(target_os = "android")]
+    {
+        let proxy = std::sync::Mutex::new(proxy.clone());
+        android::set_waker(move || {
+            if let Ok(p) = proxy.lock() {
+                let _ = p.send_event(UserEvent::OutputDisplay);
+            }
+        });
+    }
     let mut app = App {
         args,
         proxy,
@@ -216,6 +227,9 @@ enum UserEvent {
     DialogClosed(Dialog, Option<PathBuf>),
     /// From a MIDI controller or OSC.
     Control(ControlEvent),
+    /// Android's second display came or went.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    OutputDisplay,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -243,6 +257,12 @@ struct Output {
 ///
 /// Field order is drop order: windows go before the GL context.
 struct Running {
+    /// Android: the projector output on a second display.
+    #[cfg(target_os = "android")]
+    display_output: Option<gl_window::GlWindow<android::OutputWindow>>,
+    /// Android: the change of the second display last acted on.
+    #[cfg(target_os = "android")]
+    display_generation: u64,
     output: Option<Output>,
     editor_window: GlWindow,
     egui: egui_glow::EguiGlow,
@@ -409,6 +429,10 @@ impl App {
 
         Ok(Running {
             output: None,
+            #[cfg(target_os = "android")]
+            display_output: None,
+            #[cfg(target_os = "android")]
+            display_generation: 0,
             editor_window,
             egui,
             renderer,
@@ -582,6 +606,11 @@ impl ApplicationHandler<UserEvent> for App {
                 r.handle_control(event);
                 r.editor_window.window.request_redraw();
             }
+            UserEvent::OutputDisplay => {
+                #[cfg(target_os = "android")]
+                r.sync_display_output();
+                r.editor_window.window.request_redraw();
+            }
         }
     }
 
@@ -635,6 +664,12 @@ impl ApplicationHandler<UserEvent> for App {
 impl App {
     fn shut_down(&mut self) {
         if let Some(mut r) = self.running.take() {
+            #[cfg(target_os = "android")]
+            {
+                r.gl.make_current(&r.editor_window);
+                r.display_output = None;
+                android::set_attached(false);
+            }
             // Save first: closing the output below would record it as closed,
             // and the next launch should reopen it.
             r.autosave();
@@ -670,6 +705,43 @@ impl Running {
         self.output = Some(Output { window, monitor });
         self.autosaved_rev = None;
         Ok(())
+    }
+
+    /// Follows Android's second display: makes a GL surface for a new one,
+    /// and drops the old one first (Android waits for that before it takes
+    /// the display's surface away).
+    #[cfg(target_os = "android")]
+    fn sync_display_output(&mut self) {
+        let (generation, window) = android::current();
+        if generation == self.display_generation {
+            return;
+        }
+        self.display_generation = generation;
+        if self.display_output.take().is_some() {
+            self.gl.make_current(&self.editor_window);
+        }
+        android::set_attached(false);
+        let Some(window) = window else {
+            self.gl.set_vsync(&self.editor_window, true);
+            log::info!("output closed: the second display went away");
+            return;
+        };
+        let handle = winit::raw_window_handle::RawWindowHandle::AndroidNdk(
+            winit::raw_window_handle::AndroidNdkWindowHandle::new(window.native.ptr().cast()),
+        );
+        let size = window.size;
+        let name = window.name.clone();
+        match self.gl.create_native_window(window, handle, size) {
+            Ok(w) => {
+                self.gl.set_vsync(&w, true);
+                self.gl.set_vsync(&self.editor_window, false);
+                self.display_output = Some(w);
+                android::set_attached(true);
+                log::info!("output open on {name}");
+            }
+            Err(e) => log::error!("could not draw on {name}: {e}"),
+        }
+        self.gl.make_current(&self.editor_window);
     }
 
     fn set_show_mode(&mut self, on: bool) {
@@ -1152,6 +1224,8 @@ impl Running {
         if !self.gl.make_current(&self.editor_window) {
             return None;
         }
+        #[cfg(target_os = "android")]
+        self.sync_display_output();
         self.update_inputs();
         self.update_lost();
         self.sync_osc();
@@ -1232,8 +1306,7 @@ impl Running {
     }
 
     fn run_editor_ui(&mut self) -> (Vec<EditorAction>, blotter_ui::Preview) {
-        // Android can't open a second window yet (an HDMI output needs its
-        // Presentation API), so it offers none.
+        // Android shows the output on its second display by itself.
         let monitor_names: Vec<String> = if cfg!(target_os = "android") {
             Vec::new()
         } else {
@@ -1250,10 +1323,24 @@ impl Running {
             .collect();
         let project_name = self.project_name();
         let midi_ports = self.midi.as_ref().map(Midi::ports).unwrap_or_default();
+        #[cfg(target_os = "android")]
+        let display_size = self.display_output.as_ref().map(|o| o.window.size);
+        #[cfg(target_os = "android")]
+        let output_note = Some(match &self.display_output {
+            Some(o) => format!("Projector output on {}", o.window.name),
+            None => "Connect a second display (HDMI, USB-C or wireless) for the projector \
+                     output"
+                .to_owned(),
+        });
+        #[cfg(not(target_os = "android"))]
+        let output_note: Option<String> = None;
+        #[cfg(not(target_os = "android"))]
+        let display_size = None;
         let output_size = self
             .output
             .as_ref()
             .map(|o| o.window.window.inner_size())
+            .or(display_size)
             .filter(|s| s.width > 0 && s.height > 0)
             .map_or([1920.0, 1080.0], |s| [s.width as f32, s.height as f32]);
         let info = EditorInfo {
@@ -1290,6 +1377,7 @@ impl Running {
             autostart: self.autostart,
             remote_status: self.remote_status.as_deref(),
             remote_urls: &self.remote_urls,
+            output_note: output_note.as_deref(),
         };
         let nothing = blotter_ui::Preview {
             clip: egui::Rect::NOTHING,
@@ -1373,33 +1461,42 @@ impl Running {
     }
 
     fn draw_output(&mut self, args: &Args, last_smoke_frame: bool) {
-        let Some(output) = &self.output else { return };
-        if !self.gl.make_current(&output.window) {
-            return;
+        let dump_to = args
+            .dump_frame
+            .as_deref()
+            .filter(|_| last_smoke_frame)
+            .map(output_dump_path);
+        let outlines_on = self.editor.projector_outlines();
+        let selected = self.editor.selected();
+        if let Some(output) = &self.output {
+            let size = output.window.window.inner_size();
+            draw_output_to(
+                &self.gl,
+                &mut self.renderer,
+                &self.glow,
+                &self.live,
+                &self.project,
+                (outlines_on, selected),
+                &output.window,
+                size,
+                dump_to.as_deref(),
+            );
         }
-        let size = output.window.window.inner_size();
-        let viewport = Viewport {
-            x: 0,
-            y: 0,
-            width: size.width as i32,
-            height: size.height as i32,
-        };
-        draw_project(
-            &mut self.renderer,
-            &self.glow,
-            &self.live,
-            &self.project,
-            viewport,
-            View::FULL,
-        );
-        if self.editor.projector_outlines() {
-            let outlines = outlines(&self.project, self.editor.selected(), size);
-            self.renderer.draw_outlines(&self.glow, &outlines, viewport);
+        #[cfg(target_os = "android")]
+        if let Some(output) = &self.display_output {
+            let size = output.window.size;
+            draw_output_to(
+                &self.gl,
+                &mut self.renderer,
+                &self.glow,
+                &self.live,
+                &self.project,
+                (outlines_on, selected),
+                output,
+                size,
+                None,
+            );
         }
-        if last_smoke_frame && let Some(path) = &args.dump_frame {
-            dump(&self.glow, size.width, size.height, &output_dump_path(path));
-        }
-        self.gl.swap_buffers(&output.window);
         self.gl.make_current(&self.editor_window);
     }
 
@@ -1562,6 +1659,39 @@ fn monitor_label(m: &MonitorHandle) -> String {
         size.width,
         size.height
     )
+}
+
+/// Draws the finished picture on an output window and presents it.
+#[allow(clippy::too_many_arguments)]
+fn draw_output_to<W>(
+    gl: &Gl,
+    renderer: &mut Renderer,
+    glow: &glow::Context,
+    live: &Live,
+    project: &Project,
+    (outlines_on, selected): (bool, Option<SurfaceId>),
+    window: &GlWindow<W>,
+    size: winit::dpi::PhysicalSize<u32>,
+    dump_to: Option<&Path>,
+) {
+    if !gl.make_current(window) {
+        return;
+    }
+    let viewport = Viewport {
+        x: 0,
+        y: 0,
+        width: size.width as i32,
+        height: size.height as i32,
+    };
+    draw_project(renderer, glow, live, project, viewport, View::FULL);
+    if outlines_on {
+        let outlines = outlines(project, selected, size);
+        renderer.draw_outlines(glow, &outlines, viewport);
+    }
+    if let Some(path) = dump_to {
+        dump(glow, size.width, size.height, path);
+    }
+    gl.swap_buffers(window);
 }
 
 fn output_dump_path(path: &Path) -> PathBuf {

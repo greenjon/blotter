@@ -143,6 +143,9 @@ pub struct EditorInfo<'a> {
     pub remote_status: Option<&'a str>,
     /// Links that open the phone remote, one per network address.
     pub remote_urls: &'a [String],
+    /// Where the output goes, when the platform decides that itself
+    /// (Android: the second display); replaces the monitor controls.
+    pub output_note: Option<&'a str>,
 }
 
 /// An action waiting for "discard unsaved changes?" confirmation.
@@ -1119,6 +1122,10 @@ impl Editor {
                 .changed()
         {
             actions.push(EditorAction::SetAutostart(on));
+        }
+        if let Some(note) = info.output_note {
+            ui.label(note);
+            return;
         }
         if info.monitors.is_empty() {
             ui.weak("No monitors found");
