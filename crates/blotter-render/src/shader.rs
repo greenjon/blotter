@@ -31,6 +31,8 @@ uniform float u_opaque; // 1.0: fourth byte is padding, not alpha
 uniform float u_multiply; // 1.0: multiply blend (see Renderer::set_blend)
 uniform vec4 u_solid;     // used instead of the texture when u_use_solid is 1.0
 uniform float u_use_solid;
+uniform vec4 u_adjust;    // brightness, contrast, saturation, gamma (see ColorAdjust)
+uniform vec3 u_tint;
 out vec4 o_color;
 
 void main() {
@@ -39,6 +41,14 @@ void main() {
     vec4 c = mix(texture(u_texture, s.xy / s.z), u_solid, u_use_solid);
     c.rgb = mix(c.rgb, c.bgr, u_bgr);
     c.a = mix(c.a, 1.0, u_opaque);
+
+    // Colour correction; the defaults leave the colour unchanged.
+    vec3 adj = (c.rgb - 0.5) * u_adjust.y + 0.5 + u_adjust.x;
+    float luma = dot(adj, vec3(0.2126, 0.7152, 0.0722));
+    adj = mix(vec3(luma), adj, u_adjust.z);
+    adj = pow(clamp(adj, 0.0, 1.0), vec3(1.0 / u_adjust.w));
+    c.rgb = adj * u_tint;
+
     vec2 m = texture(u_mask, v_uv).rg;
     float a = c.a * u_opacity * m.r * m.g;
     // Premultiplied colour for normal, add and screen. Multiply instead

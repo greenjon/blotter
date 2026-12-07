@@ -11,7 +11,9 @@ mod test_pattern;
 
 use std::collections::{BTreeSet, HashMap};
 
-use blotter_core::{BlendMode, Homography, Mesh, Project, Source, SurfaceId, UNIT_SQUARE, Vec2};
+use blotter_core::{
+    BlendMode, ColorAdjust, Homography, Mesh, Project, Source, SurfaceId, UNIT_SQUARE, Vec2,
+};
 use glow::HasContext;
 
 /// Which GL variant the context is. Chooses the shader `#version` header.
@@ -82,6 +84,8 @@ pub struct Renderer {
     u_multiply: Option<glow::UniformLocation>,
     u_solid: Option<glow::UniformLocation>,
     u_use_solid: Option<glow::UniformLocation>,
+    u_adjust: Option<glow::UniformLocation>,
+    u_tint: Option<glow::UniformLocation>,
 }
 
 impl Renderer {
@@ -107,6 +111,8 @@ impl Renderer {
                 u_multiply: gl.get_uniform_location(program, "u_multiply"),
                 u_solid: gl.get_uniform_location(program, "u_solid"),
                 u_use_solid: gl.get_uniform_location(program, "u_use_solid"),
+                u_adjust: gl.get_uniform_location(program, "u_adjust"),
+                u_tint: gl.get_uniform_location(program, "u_tint"),
                 program,
                 meshes: HashMap::new(),
                 masks: mask::MaskRenderer::new(gl, flavor)?,
@@ -207,6 +213,7 @@ impl Renderer {
                     mask: self.masks.texture(surface.id),
                     opacity: surface.opacity,
                     blend: surface.blend,
+                    color: surface.color.clamped(),
                 };
                 self.draw_quad(gl, &surface.source, &quad);
             }
@@ -231,6 +238,7 @@ impl Renderer {
                 mask: self.masks.white(),
                 opacity: 1.0,
                 blend: BlendMode::Normal,
+                color: ColorAdjust::default(),
             };
             self.draw_quad(gl, source, &quad);
             Self::end(gl);
@@ -307,6 +315,16 @@ impl Renderer {
             gl.uniform_matrix_3_f32_slice(self.u_homography.as_ref(), false, &q.homography.0);
             gl.uniform_matrix_3_f32_slice(self.u_input.as_ref(), false, &q.input.0);
             gl.uniform_1_f32(self.u_opacity.as_ref(), q.opacity);
+            let c = &q.color;
+            gl.uniform_4_f32(
+                self.u_adjust.as_ref(),
+                c.brightness,
+                c.contrast,
+                c.saturation,
+                c.gamma,
+            );
+            let [r, g, b] = c.tint.map(|v| f32::from(v) / 255.0);
+            gl.uniform_3_f32(self.u_tint.as_ref(), r, g, b);
             self.set_blend(gl, q.blend);
             gl.bind_vertex_array(Some(q.vao));
             gl.draw_elements(glow::TRIANGLES, q.index_count, glow::UNSIGNED_INT, 0);
@@ -373,6 +391,7 @@ struct DrawQuad {
     mask: glow::Texture,
     opacity: f32,
     blend: BlendMode,
+    color: ColorAdjust,
 }
 
 /// A surface's tessellated mesh on the GPU.

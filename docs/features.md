@@ -43,7 +43,7 @@ and camera-based auto-calibration.
    changes. Media files are found next to the project file if it moved.
    Video files loop seamlessly, through GStreamer (not yet on Windows).
    A fast HAP decoder is planned for VJ-style content.
-7. **Colour per surface.** Brightness, contrast, saturation, gamma and tint.
+7. ✅ **Colour per surface.** Brightness, contrast, saturation, gamma and tint.
 8. **Editing aids.** Snapping, arrow-key nudging with a fine mode, editor
    zoom/pan, outlines and a selection highlight on the projector while
    editing, and a grid test pattern.

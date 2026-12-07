@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::geom::{Vec2, clamp_unit, is_convex_quad};
 use crate::mask::Mask;
 use crate::mesh::Mesh;
-use crate::model::{BlendMode, Project, Source, Surface, SurfaceId};
+use crate::model::{BlendMode, ColorAdjust, Project, Source, Surface, SurfaceId};
 
 /// A change to a [`Project`]. Every edit goes through a command, so every edit
 /// can be undone, logged, or sent to a remote render node.
@@ -34,6 +34,11 @@ pub enum Command {
     SetBlend {
         id: SurfaceId,
         blend: BlendMode,
+    },
+    /// Replace the colour correction (values are clamped to their ranges).
+    SetColor {
+        id: SurfaceId,
+        color: ColorAdjust,
     },
     SetSolo {
         id: SurfaceId,
@@ -181,6 +186,11 @@ impl Command {
                 let old = std::mem::replace(&mut s.blend, blend);
                 SetBlend { id, blend: old }
             }
+            SetColor { id, color } => {
+                let s = project.surface_mut(id).ok_or(missing(id))?;
+                let old = std::mem::replace(&mut s.color, color.clamped());
+                SetColor { id, color: old }
+            }
             SetSolo { id, solo } => {
                 let s = project.surface_mut(id).ok_or(missing(id))?;
                 let old = std::mem::replace(&mut s.solo, solo);
@@ -325,6 +335,7 @@ impl Command {
             Command::SetOpacity { id, .. } => Some((1, id, 0)),
             Command::SetInputCorner { id, corner, .. } => Some((6, id, corner)),
             Command::SetInput { id, .. } => Some((7, id, 0)),
+            Command::SetColor { id, .. } => Some((9, id, 0)),
             // Dragging through colours in a picker is one step.
             Command::SetSource {
                 id,
@@ -773,5 +784,25 @@ mod tests {
         assert_eq!(order(&p), "abc");
         assert_eq!(p.surfaces[0].blend, BlendMode::Normal);
         assert!(!p.surfaces[0].locked && !p.surfaces[2].solo);
+    }
+
+    #[test]
+    fn color_command_clamps_and_undoes() {
+        let mut p = Project::with_default_surface();
+        let id = p.surfaces[0].id;
+        let mut h = History::default();
+        for b in [0.1, 0.2, 7.0] {
+            let color = ColorAdjust {
+                brightness: b,
+                gamma: f32::NAN,
+                ..ColorAdjust::default()
+            };
+            h.apply_merging(&mut p, Command::SetColor { id, color })
+                .unwrap();
+        }
+        let c = p.surfaces[0].color;
+        assert_eq!((c.brightness, c.gamma), (1.0, 1.0));
+        assert!(h.undo(&mut p));
+        assert!(p.surfaces[0].color.is_identity());
     }
 }

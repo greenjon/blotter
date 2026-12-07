@@ -189,6 +189,15 @@ blotter         the binary: windows, event loop, mode selection
   (`EXT_texture_compression_s3tc`), for the VJ format with almost no CPU
   cost.
 
+### Colour per surface
+
+- Brightness, contrast, saturation, gamma and tint are applied in the
+  surface shader, after sampling and before masks and blending, in that
+  order: contrast around mid-grey, brightness, saturation (Rec. 709 luma),
+  gamma, tint. Defaults change nothing, so there is no separate code path.
+- Like opacity and blend, colour is a "look": a locked surface can still be
+  colour-corrected live.
+
 ### Colour
 
 - Blotter writes colours to the window unchanged. GLES under X11 can hand

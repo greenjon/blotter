@@ -78,6 +78,9 @@ pub struct Surface {
     /// How the surface combines with the surfaces under it.
     #[serde(default)]
     pub blend: BlendMode,
+    /// Colour correction of the surface's source.
+    #[serde(default)]
+    pub color: ColorAdjust,
     /// While any visible surface is soloed, only soloed surfaces are drawn.
     #[serde(default)]
     pub solo: bool,
@@ -86,6 +89,65 @@ pub struct Surface {
     /// adjustable for live use.
     #[serde(default)]
     pub locked: bool,
+}
+
+/// Colour correction, applied in this order: contrast (around mid-grey),
+/// brightness, saturation, gamma, then tint. The default changes nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ColorAdjust {
+    /// Added to every channel, `-1..=1`.
+    pub brightness: f32,
+    /// Scales the distance from mid-grey, `0..=2`.
+    pub contrast: f32,
+    /// 0 is greyscale, 1 unchanged, 2 doubly vivid, `0..=2`.
+    pub saturation: f32,
+    /// Above 1 lifts the midtones, below 1 darkens them, `0.2..=5`.
+    pub gamma: f32,
+    /// Multiplies the colour, as sRGB bytes. White leaves it unchanged.
+    pub tint: [u8; 3],
+}
+
+impl Default for ColorAdjust {
+    fn default() -> Self {
+        Self {
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            gamma: 1.0,
+            tint: [255; 3],
+        }
+    }
+}
+
+impl ColorAdjust {
+    pub const BRIGHTNESS: std::ops::RangeInclusive<f32> = -1.0..=1.0;
+    pub const CONTRAST: std::ops::RangeInclusive<f32> = 0.0..=2.0;
+    pub const SATURATION: std::ops::RangeInclusive<f32> = 0.0..=2.0;
+    pub const GAMMA: std::ops::RangeInclusive<f32> = 0.2..=5.0;
+
+    /// Every value in range; non-finite ones (a hand-edited file) reset.
+    pub fn clamped(self) -> Self {
+        let d = Self::default();
+        let c = |v: f32, r: std::ops::RangeInclusive<f32>, default: f32| {
+            if v.is_finite() {
+                v.clamp(*r.start(), *r.end())
+            } else {
+                default
+            }
+        };
+        Self {
+            brightness: c(self.brightness, Self::BRIGHTNESS, d.brightness),
+            contrast: c(self.contrast, Self::CONTRAST, d.contrast),
+            saturation: c(self.saturation, Self::SATURATION, d.saturation),
+            gamma: c(self.gamma, Self::GAMMA, d.gamma),
+            tint: self.tint,
+        }
+    }
+
+    pub fn is_identity(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// How a surface's colour combines with what is already drawn under it.
@@ -133,6 +195,7 @@ impl Surface {
             opacity: 1.0,
             visible: true,
             blend: BlendMode::Normal,
+            color: ColorAdjust::default(),
             solo: false,
             locked: false,
         }

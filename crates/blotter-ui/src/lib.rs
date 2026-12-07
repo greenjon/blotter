@@ -2,8 +2,8 @@
 //! it never changes the project or touches GL state itself.
 
 use blotter_core::{
-    BlendMode, Command, Homography, Interpolation, MAX_FEATHER, MAX_POINTS, Mask, MaskMode, Mesh,
-    Project, Source, Surface, SurfaceId, UNIT_SQUARE, Vec2,
+    BlendMode, ColorAdjust, Command, Homography, Interpolation, MAX_FEATHER, MAX_POINTS, Mask,
+    MaskMode, Mesh, Project, Source, Surface, SurfaceId, UNIT_SQUARE, Vec2,
 };
 use egui::{Color32, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Sense, Stroke};
 
@@ -303,6 +303,7 @@ impl Editor {
             if blend != s.blend {
                 actions.push(EditorAction::Apply(Command::SetBlend { id, blend }));
             }
+            color_controls(ui, s, actions);
             source_picker(ui, id, &s.source, info, actions);
             ui.horizontal(|ui| {
                 ui.label("Edit");
@@ -1022,6 +1023,58 @@ fn mesh_controls(ui: &mut egui::Ui, id: SurfaceId, mesh: &Mesh, actions: &mut Ve
             actions.push(EditorAction::Apply(Command::SetMesh { id, mesh: m }));
         }
     });
+}
+
+/// Brightness, contrast, saturation, gamma and tint for a surface.
+fn color_controls(ui: &mut egui::Ui, s: &Surface, actions: &mut Vec<EditorAction>) {
+    let id = s.id;
+    let title = if s.color.is_identity() {
+        "Colour"
+    } else {
+        "Colour (adjusted)"
+    };
+    egui::CollapsingHeader::new(title)
+        .id_salt(("colour", id))
+        .show(ui, |ui| {
+            // Narrower than default, so the labels fit the panel.
+            ui.spacing_mut().slider_width = 90.0;
+            let mut color = s.color;
+            let sliders: [(&str, &mut f32, std::ops::RangeInclusive<f32>); 4] = [
+                ("Brightness", &mut color.brightness, ColorAdjust::BRIGHTNESS),
+                ("Contrast", &mut color.contrast, ColorAdjust::CONTRAST),
+                ("Saturation", &mut color.saturation, ColorAdjust::SATURATION),
+                ("Gamma", &mut color.gamma, ColorAdjust::GAMMA),
+            ];
+            let mut changed = None;
+            for (label, value, range) in sliders {
+                let gamma = label == "Gamma";
+                let r = ui.add(
+                    egui::Slider::new(value, range)
+                        .text(label)
+                        .logarithmic(gamma)
+                        .max_decimals(2),
+                );
+                if r.changed() {
+                    changed = Some(r);
+                }
+            }
+            if let Some(r) = changed {
+                actions.push(gesture(&r, Command::SetColor { id, color }));
+            }
+            ui.horizontal(|ui| {
+                let mut tint = color.tint;
+                if ui.color_edit_button_srgb(&mut tint).changed() {
+                    let color = ColorAdjust { tint, ..color };
+                    actions.push(EditorAction::Continue(Command::SetColor { id, color }));
+                }
+                ui.label("Tint");
+                let reset = ui.add_enabled(!s.color.is_identity(), egui::Button::new("Reset"));
+                if reset.clicked() {
+                    let color = ColorAdjust::default();
+                    actions.push(EditorAction::Apply(Command::SetColor { id, color }));
+                }
+            });
+        });
 }
 
 /// The colour a surface gets when switched to a solid colour.
