@@ -258,6 +258,22 @@ impl Mesh {
         out
     }
 
+    /// Local-space points along the mesh boundary, clockwise from the
+    /// top-left, `samples` per span between control points.
+    pub fn outline(&self, samples: usize) -> Vec<Vec2> {
+        let samples = samples.max(1);
+        let nu = (self.cols - 1) * samples;
+        let nv = (self.rows - 1) * samples;
+        let u = |i: usize| i as f32 / nu as f32;
+        let v = |j: usize| j as f32 / nv as f32;
+        let mut pts = Vec::with_capacity(2 * (nu + nv));
+        pts.extend((0..nu).map(|i| self.eval(u(i), 0.0)));
+        pts.extend((0..nv).map(|j| self.eval(1.0, v(j))));
+        pts.extend((1..=nu).rev().map(|i| self.eval(u(i), 1.0)));
+        pts.extend((1..=nv).rev().map(|j| self.eval(0.0, v(j))));
+        pts
+    }
+
     /// Triangles covering the surface. Each vertex is `[local x, local y, u, v]`,
     /// where `(u, v)` is the texture coordinate. Indices are counter-clockwise
     /// triangles into the vertex list.

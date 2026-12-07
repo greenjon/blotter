@@ -198,6 +198,29 @@ blotter         the binary: windows, event loop, mode selection
 - Like opacity and blend, colour is a "look": a locked surface can still be
   colour-corrected live.
 
+### Editing aids
+
+- **Grid** is a source like any other, drawn procedurally in the surface
+  shader (anti-aliased with `fwidth`), so it follows mesh warps and masks
+  exactly and needs no texture.
+- **Snapping** applies while dragging corners and input corners: first to
+  the corners of other surfaces, then per axis to their edges and to the
+  output or source frame, within 10 screen points. Holding Ctrl (⌘ on
+  macOS) turns it off.
+- **Nudging** moves the last-touched handle, or the whole selected surface
+  after Esc: 1 pixel per arrow press, 10 with Shift, 0.1 with Alt. It goes
+  through the same commands as dragging, so it undoes and merges the same
+  way. Locked surfaces don't move.
+- **Zoom and pan** in the editor are a `View` (offset and scale) applied to
+  output corners before the homography, so the preview stays exact at any
+  zoom. Wheel zooms around the pointer, middle-drag pans, Fit resets. The
+  view is per editor tab and not saved.
+- **Projector outlines** draw every drawn surface's outline on the output,
+  with the selected one highlighted and its corners marked. Lines are built
+  as triangles on the CPU, since wide GL lines aren't in core profiles. The
+  switch is off at start and not saved, so a show never starts with
+  outlines on the projector.
+
 ### Colour
 
 - Blotter writes colours to the window unchanged. GLES under X11 can hand

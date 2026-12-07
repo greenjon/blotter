@@ -6,6 +6,7 @@
 //! the warp exact with only two triangles per surface.
 
 mod mask;
+mod overlay;
 mod shader;
 mod test_pattern;
 
@@ -15,6 +16,8 @@ use blotter_core::{
     BlendMode, ColorAdjust, Homography, Mesh, Project, Source, SurfaceId, UNIT_SQUARE, Vec2,
 };
 use glow::HasContext;
+
+pub use overlay::Outline;
 
 /// Which GL variant the context is. Chooses the shader `#version` header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +116,7 @@ pub struct Renderer {
     /// A plain unit square, for showing a whole source.
     quad: GpuMesh,
     masks: mask::MaskRenderer,
+    overlay: overlay::OverlayRenderer,
     u_mask: Option<glow::UniformLocation>,
     test_pattern: glow::Texture,
     /// Shown on surfaces whose source has not delivered a frame.
@@ -161,6 +165,7 @@ impl Renderer {
                 program,
                 meshes: HashMap::new(),
                 masks: mask::MaskRenderer::new(gl, flavor)?,
+                overlay: overlay::OverlayRenderer::new(gl, flavor)?,
                 u_mask: gl.get_uniform_location(program, "u_mask"),
                 test_pattern,
                 no_signal,
@@ -296,6 +301,13 @@ impl Renderer {
             self.draw_quad(gl, source, &quad);
             Self::end(gl);
         }
+    }
+
+    /// Draws editing outlines over what is already in `viewport` (call after
+    /// [`Self::draw`]).
+    pub fn draw_outlines(&self, gl: &glow::Context, outlines: &[Outline], viewport: Viewport) {
+        // SAFETY: GL calls on a current context using objects owned by `self`.
+        unsafe { self.overlay.draw(gl, outlines, viewport) };
     }
 
     /// Whether the live source `key` (see [`source_key`]) has a picture.
@@ -435,6 +447,7 @@ impl Renderer {
             }
             self.quad.delete(gl);
             self.masks.destroy(gl);
+            self.overlay.destroy(gl);
             gl.delete_texture(self.test_pattern);
             gl.delete_texture(self.no_signal);
             for s in self.sources.values() {

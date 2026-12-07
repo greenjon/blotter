@@ -94,6 +94,9 @@ pub struct Editor {
     views: [View; 2],
     /// A middle-button drag is panning the preview.
     panning: bool,
+    /// Draw surface outlines on the projector. Deliberately not saved: after
+    /// a restart in the middle of a show, the output is clean.
+    projector_outlines: bool,
     /// While a drag that started inside the selected input region moves it:
     /// the region and pointer position when the drag started. Decided at
     /// the start, since the region moves away from the press point.
@@ -142,6 +145,16 @@ const HANDLE_RADIUS: f32 = 7.0;
 const POINT_RADIUS: f32 = 5.0;
 
 impl Editor {
+    /// The selected surface, if any.
+    pub fn selected(&self) -> Option<SurfaceId> {
+        self.selected
+    }
+
+    /// Whether the host should draw surface outlines on the output.
+    pub fn projector_outlines(&self) -> bool {
+        self.projector_outlines
+    }
+
     /// The surface whose whole source the host should draw in the preview
     /// instead of the output, while its input region is being edited.
     pub fn showing_source(&self, project: &Project) -> Option<SurfaceId> {
@@ -557,6 +570,8 @@ impl Editor {
         actions: &mut Vec<EditorAction>,
     ) {
         ui.label("Output");
+        ui.checkbox(&mut self.projector_outlines, "Outlines on projector")
+            .on_hover_text("Show every surface's outline on the output, the selected one highlighted, for lining up. Not saved.");
         if info.monitors.is_empty() {
             ui.weak("No monitors found");
             return;
@@ -616,7 +631,9 @@ impl Editor {
             let local_to_screen = |p: Vec2| homography.and_then(|h| h.apply(p)).map(to_screen);
 
             // Outline along the (possibly curved) mesh boundary.
-            let outline: Vec<Pos2> = mesh_outline(&s.mesh)
+            let outline: Vec<Pos2> = s
+                .mesh
+                .outline(CURVE_SAMPLES)
                 .into_iter()
                 .filter_map(local_to_screen)
                 .collect();
@@ -1231,20 +1248,6 @@ type NewMasks = fn() -> Vec<Mask>;
 
 /// Samples per span when drawing mesh curves in the editor.
 const CURVE_SAMPLES: usize = 12;
-
-/// Local-space points along the mesh boundary, clockwise from the top-left.
-fn mesh_outline(mesh: &Mesh) -> Vec<Vec2> {
-    let nu = (mesh.cols() - 1) * CURVE_SAMPLES;
-    let nv = (mesh.rows() - 1) * CURVE_SAMPLES;
-    let u = |i: usize| i as f32 / nu as f32;
-    let v = |j: usize| j as f32 / nv as f32;
-    let mut pts = Vec::with_capacity(2 * (nu + nv));
-    pts.extend((0..nu).map(|i| mesh.eval(u(i), 0.0)));
-    pts.extend((0..nv).map(|j| mesh.eval(1.0, v(j))));
-    pts.extend((1..=nu).rev().map(|i| mesh.eval(u(i), 1.0)));
-    pts.extend((1..=nv).rev().map(|j| mesh.eval(0.0, v(j))));
-    pts
-}
 
 /// Local-space polylines along the mesh's inner control rows and columns.
 fn mesh_grid_lines(mesh: &Mesh) -> Vec<Vec<Vec2>> {

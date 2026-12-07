@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use blotter_core::{History, Project, Source, SurfaceId, file, file_candidates};
 use blotter_input::{InputKey, Inputs, WantedFiles};
-use blotter_render::{FrameRef, Renderer, View, Viewport, source_key};
+use blotter_render::{FrameRef, Outline, Renderer, View, Viewport, source_key};
 use blotter_ui::{Editor, EditorAction, EditorInfo, SourceChoice};
 use glow::HasContext;
 use winit::application::ApplicationHandler;
@@ -674,6 +674,10 @@ impl Running {
         };
         self.renderer
             .draw(&self.glow, &self.project, viewport, View::FULL);
+        if self.editor.projector_outlines() {
+            let outlines = outlines(&self.project, self.editor.selected(), size);
+            self.renderer.draw_outlines(&self.glow, &outlines, viewport);
+        }
         if last_smoke_frame && let Some(path) = &args.dump_frame {
             dump(&self.glow, size.width, size.height, &output_dump_path(path));
         }
@@ -731,6 +735,53 @@ impl Running {
         }
         deferred
     }
+}
+
+/// Surface outlines for lining up on the projector: white, with the selected
+/// surface yellow, thicker, and marked at its corners.
+fn outlines(
+    project: &Project,
+    selected: Option<SurfaceId>,
+    size: winit::dpi::PhysicalSize<u32>,
+) -> Vec<Outline> {
+    const YELLOW: [f32; 4] = [1.0, 0.78, 0.0, 1.0];
+    const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 0.8];
+    let mut out = Vec::new();
+    for s in project.drawn_surfaces() {
+        let Some(h) = s.homography() else { continue };
+        let is_selected = Some(s.id) == selected;
+        let points = s
+            .mesh
+            .outline(12)
+            .into_iter()
+            .filter_map(|p| h.apply(p))
+            .collect();
+        out.push(Outline {
+            points,
+            color: if is_selected { YELLOW } else { WHITE },
+            width: if is_selected { 4.0 } else { 2.0 },
+        });
+        if is_selected {
+            // A small square around each corner.
+            let (hw, hh) = (
+                12.0 / size.width.max(1) as f32,
+                12.0 / size.height.max(1) as f32,
+            );
+            for c in s.corners {
+                out.push(Outline {
+                    points: vec![
+                        blotter_core::Vec2::new(c.x - hw, c.y - hh),
+                        blotter_core::Vec2::new(c.x + hw, c.y - hh),
+                        blotter_core::Vec2::new(c.x + hw, c.y + hh),
+                        blotter_core::Vec2::new(c.x - hw, c.y + hh),
+                    ],
+                    color: YELLOW,
+                    width: 3.0,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// Turns off sRGB encoding of framebuffer writes. Blotter passes colours
