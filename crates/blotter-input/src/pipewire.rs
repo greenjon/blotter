@@ -295,7 +295,7 @@ fn open_stream(
             };
             if let Some(data) = pack_rows(bytes, width as usize * 4, stride, height as usize) {
                 d.shared.publish_frame(
-                    &d.source,
+                    crate::InputKey::PipeWire(d.source.clone()),
                     VideoFrame {
                         width,
                         height,

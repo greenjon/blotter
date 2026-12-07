@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use blotter_core::{History, Project, Source, file};
-use blotter_input::Inputs;
+use blotter_core::{History, Project, Source, SurfaceId, file, file_candidates};
+use blotter_input::{InputKey, Inputs, WantedImages};
 use blotter_render::{FrameRef, Renderer, Viewport, source_key};
 use blotter_ui::{Editor, EditorAction, EditorInfo, SourceChoice};
 use glow::HasContext;
@@ -74,6 +74,8 @@ enum UserEvent {
 enum Dialog {
     Open,
     SaveAs,
+    /// Choose an image file for this surface.
+    Image(SurfaceId),
 }
 
 struct App {
@@ -107,6 +109,7 @@ struct Running {
     monitors: Vec<MonitorHandle>,
     /// PipeWire node names the inputs were last asked to stream.
     wanted: BTreeSet<String>,
+    wanted_images: WantedImages,
     frames_drawn: u64,
     video_frames: u64,
     next_repaint: Option<Instant>,
@@ -223,6 +226,7 @@ impl App {
             status,
             monitors,
             wanted: BTreeSet::new(),
+            wanted_images: WantedImages::new(),
             frames_drawn: 0,
             video_frames: 0,
             next_repaint: None,
@@ -356,7 +360,10 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if self.args.smoke_frames.is_some() && self.started.elapsed() > SMOKE_TIMEOUT {
-            return self.fail(event_loop, "smoke test timed out waiting for video frames");
+            return self.fail(
+                event_loop,
+                "smoke test timed out waiting for video frames or images",
+            );
         }
         let Some(r) = &mut self.running else { return };
         if self.args.smoke_frames.is_some() {
@@ -450,6 +457,21 @@ impl Running {
             self.wanted = wanted;
         }
 
+        let project_dir = self.project_path.as_deref().and_then(Path::parent);
+        let images: WantedImages = self
+            .project
+            .surfaces
+            .iter()
+            .filter_map(|s| match &s.source {
+                Source::Image { path } => Some((path.clone(), file_candidates(path, project_dir))),
+                _ => None,
+            })
+            .collect();
+        if images != self.wanted_images {
+            self.inputs.set_images_wanted(images.clone());
+            self.wanted_images = images;
+        }
+
         let keys: BTreeSet<String> = self
             .project
             .surfaces
@@ -457,8 +479,12 @@ impl Running {
             .filter_map(|s| source_key(&s.source))
             .collect();
         self.renderer.retain_sources(&self.glow, &keys);
-        for (node, frame) in self.inputs.take_frames() {
-            let Some(key) = source_key(&Source::PipeWire { node }) else {
+        for (input, frame) in self.inputs.take_frames() {
+            let source = match input {
+                InputKey::PipeWire(node) => Source::PipeWire { node },
+                InputKey::Image(path) => Source::Image { path },
+            };
+            let Some(key) = source_key(&source) else {
                 continue;
             };
             if !keys.contains(&key) {
@@ -543,6 +569,10 @@ impl Running {
             project_name: &project_name,
             dirty: self.is_dirty(),
             notice: self.notice.as_deref(),
+            source_problem: &|source| match source {
+                Source::Image { path } => self.inputs.image_error(path),
+                _ => None,
+            },
             source_aspect: &|source| {
                 let (w, h) = self.renderer.source_size(source)?;
                 (w > 0 && h > 0).then(|| w as f32 / h as f32)
@@ -587,7 +617,8 @@ impl Running {
         self.frames_drawn += 1;
 
         let ready = args.smoke_frames.is_some_and(|n| self.frames_drawn >= n)
-            && (args.pipewire.is_none() || self.video_frames > 0);
+            && (args.pipewire.is_none() || self.video_frames > 0)
+            && self.images_ready();
         let smoke = ready.then(|| centre_pixel_lit(&self.glow, viewport));
 
         self.egui.paint(&self.editor_window.window);
@@ -618,6 +649,16 @@ impl Running {
         }
         self.gl.swap_buffers(&output.window);
         self.gl.make_current(&self.editor_window);
+    }
+
+    /// Every image the project uses has loaded or failed to, so the smoke
+    /// test judges the real picture, not the placeholder.
+    fn images_ready(&self) -> bool {
+        self.wanted_images.keys().all(|path| {
+            let source = Source::Image { path: path.clone() };
+            source_key(&source).is_some_and(|k| self.renderer.has_source(&k))
+                || self.inputs.image_error(path).is_some()
+        })
     }
 
     /// Applies project edits and returns the other actions (output and file)

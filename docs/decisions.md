@@ -156,6 +156,19 @@ blotter         the binary: windows, event loop, mode selection
 - Lock is enforced by the editor, not by commands, so undo always works and
   future live controls (MIDI, OSC) can still change looks.
 
+### Built-in sources
+
+- **Solid colour** is a shader uniform: no texture.
+- **Images** decode on a worker thread with the `image` crate (PNG, JPEG,
+  WebP, BMP) and arrive through the same path as video frames. Images
+  larger than 4096 px are scaled down, the texture limit of the Raspberry
+  Pi 4. The worker checks every 2 s, so a re-exported file reloads by
+  itself and a missing one (a USB stick not mounted yet) appears when it
+  can.
+- Paths are stored as chosen. To find them on another machine Blotter also
+  looks next to the project file, by relative path and then by file name.
+  So a show folder with its media can be copied anywhere.
+
 ### Colour
 
 - Blotter writes colours to the window unchanged. GLES under X11 can hand

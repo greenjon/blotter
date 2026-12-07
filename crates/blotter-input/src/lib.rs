@@ -1,15 +1,20 @@
 //! Video inputs. Each backend runs on its own thread and hands the newest
 //! frame to the render thread through [`Inputs`].
 //!
-//! Backends: PipeWire (Linux). Planned: Syphon, Spout, NDI, video files.
+//! Backends: PipeWire (Linux) and still images. Planned: Syphon, Spout, NDI,
+//! video files.
 //!
 //! Frames are copied into CPU memory for now. Zero-copy GPU import (DMA-BUF,
 //! IOSurface, D3D11 shared handles) will be added per platform.
 
+mod images;
 #[cfg(target_os = "linux")]
 mod pipewire;
 
 use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+
+pub use images::{MAX_SIZE as MAX_IMAGE_SIZE, Wanted as WantedImages};
 use std::sync::{Arc, Mutex};
 
 /// Byte order of a 4-byte-per-pixel frame.
@@ -53,10 +58,20 @@ pub struct SourceInfo {
     pub description: String,
 }
 
+/// Which input a frame belongs to.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum InputKey {
+    /// A PipeWire node, by `node.name`.
+    PipeWire(String),
+    /// An image file, by the path stored in the project.
+    Image(PathBuf),
+}
+
 #[derive(Default)]
 struct State {
     pipewire_sources: Vec<SourceInfo>,
-    frames: HashMap<String, VideoFrame>,
+    frames: HashMap<InputKey, VideoFrame>,
+    image_errors: HashMap<PathBuf, String>,
 }
 
 type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -74,10 +89,22 @@ impl Shared {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    pub(crate) fn publish_frame(&self, source: &str, frame: VideoFrame) {
-        self.lock().frames.insert(source.to_owned(), frame);
+    pub(crate) fn publish_frame(&self, key: InputKey, frame: VideoFrame) {
+        self.lock().frames.insert(key, frame);
         (self.wake)();
+    }
+
+    pub(crate) fn set_image_error(&self, key: &Path, error: Option<String>) {
+        let mut state = self.lock();
+        let changed = state.image_errors.get(key) != error.as_ref();
+        match error {
+            Some(e) => state.image_errors.insert(key.to_owned(), e),
+            None => state.image_errors.remove(key),
+        };
+        drop(state);
+        if changed {
+            (self.wake)();
+        }
     }
 
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -91,6 +118,7 @@ impl Shared {
 /// Owns the input backends.
 pub struct Inputs {
     shared: Shared,
+    images: images::Loader,
     #[cfg(target_os = "linux")]
     pipewire: Option<pipewire::Backend>,
 }
@@ -112,6 +140,7 @@ impl Inputs {
             }
         };
         Self {
+            images: images::Loader::start(shared.clone()),
             shared,
             #[cfg(target_os = "linux")]
             pipewire,
@@ -135,8 +164,19 @@ impl Inputs {
         let _ = names;
     }
 
+    /// Sets which images to load. Each is delivered once as a frame, and
+    /// again whenever its file changes.
+    pub fn set_images_wanted(&self, wanted: WantedImages) {
+        self.images.set_wanted(wanted);
+    }
+
+    /// Why an image (by the path stored in the project) has no picture.
+    pub fn image_error(&self, key: &Path) -> Option<String> {
+        self.shared.lock().image_errors.get(key).cloned()
+    }
+
     /// Takes the newest unseen frame of every source that has one.
-    pub fn take_frames(&self) -> HashMap<String, VideoFrame> {
+    pub fn take_frames(&self) -> HashMap<InputKey, VideoFrame> {
         std::mem::take(&mut self.shared.lock().frames)
     }
 }

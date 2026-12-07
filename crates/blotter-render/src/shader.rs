@@ -29,12 +29,14 @@ uniform float u_opacity;
 uniform float u_bgr;    // 1.0: texture bytes are B,G,R,A
 uniform float u_opaque; // 1.0: fourth byte is padding, not alpha
 uniform float u_multiply; // 1.0: multiply blend (see Renderer::set_blend)
+uniform vec4 u_solid;     // used instead of the texture when u_use_solid is 1.0
+uniform float u_use_solid;
 out vec4 o_color;
 
 void main() {
     // Per pixel, so a perspective input region stays exact.
     vec3 s = u_input * vec3(v_uv, 1.0);
-    vec4 c = texture(u_texture, s.xy / s.z);
+    vec4 c = mix(texture(u_texture, s.xy / s.z), u_solid, u_use_solid);
     c.rgb = mix(c.rgb, c.bgr, u_bgr);
     c.a = mix(c.a, 1.0, u_opaque);
     vec2 m = texture(u_mask, v_uv).rg;

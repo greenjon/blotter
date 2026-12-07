@@ -25,6 +25,8 @@ pub enum EditorAction {
     Open,
     Save,
     SaveAs,
+    /// Ask for an image file to show on this surface.
+    ChooseImage(SurfaceId),
 }
 
 /// A selectable live video source.
@@ -53,6 +55,8 @@ pub struct EditorInfo<'a> {
     pub dirty: bool,
     /// A message for the user, such as a failed save.
     pub notice: Option<&'a str>,
+    /// Why a source shows nothing, such as a missing image file.
+    pub source_problem: &'a dyn Fn(&Source) -> Option<String>,
     /// Width / height of a source's image, if it has one yet.
     pub source_aspect: &'a dyn Fn(&Source) -> Option<f32>,
 }
@@ -292,7 +296,7 @@ impl Editor {
             if blend != s.blend {
                 actions.push(EditorAction::Apply(Command::SetBlend { id, blend }));
             }
-            source_picker(ui, id, &s.source, info.pipewire_sources, actions);
+            source_picker(ui, id, &s.source, info, actions);
             ui.horizontal(|ui| {
                 ui.label("Edit");
                 ui.selectable_value(&mut self.edit_mode, EditMode::Mesh, "Mesh");
@@ -1013,22 +1017,31 @@ fn mesh_controls(ui: &mut egui::Ui, id: SurfaceId, mesh: &Mesh, actions: &mut Ve
     });
 }
 
+/// The colour a surface gets when switched to a solid colour.
+const DEFAULT_SOLID: [u8; 3] = [255, 255, 255];
+
 fn source_picker(
     ui: &mut egui::Ui,
     id: SurfaceId,
     current: &Source,
-    pipewire: &[SourceChoice],
+    info: &EditorInfo,
     actions: &mut Vec<EditorAction>,
 ) {
+    let pipewire = info.pipewire_sources;
     let label = match current {
         Source::TestPattern => "Test pattern".to_owned(),
+        Source::Solid { .. } => "Solid colour".to_owned(),
+        Source::Image { path } => path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        ),
         Source::PipeWire { node } => match pipewire.iter().find(|c| &c.name == node) {
             Some(c) => c.description.clone(),
             None => format!("{node} (not running)"),
         },
     };
     let mut chosen = None;
-    egui::ComboBox::from_label("Source")
+    let combo = egui::ComboBox::from_label("Source")
         .selected_text(label)
         .show_ui(ui, |ui| {
             if ui
@@ -1036,6 +1049,16 @@ fn source_picker(
                 .clicked()
             {
                 chosen = Some(Source::TestPattern);
+            }
+            let solid = matches!(current, Source::Solid { .. });
+            if ui.selectable_label(solid, "Solid colour").clicked() && !solid {
+                chosen = Some(Source::Solid {
+                    color: DEFAULT_SOLID,
+                });
+            }
+            let image = matches!(current, Source::Image { .. });
+            if ui.selectable_label(image, "Image file…").clicked() {
+                actions.push(EditorAction::ChooseImage(id));
             }
             if !pipewire.is_empty() {
                 ui.separator();
@@ -1053,8 +1076,30 @@ fn source_picker(
                 }
             }
         });
+    if let Source::Image { path } = current {
+        combo.response.on_hover_text(path.display().to_string());
+    }
     if let Some(source) = chosen.filter(|s| s != current) {
         actions.push(EditorAction::Apply(Command::SetSource { id, source }));
+    }
+    match current {
+        Source::Solid { color } => {
+            ui.horizontal(|ui| {
+                let mut rgb = *color;
+                if ui.color_edit_button_srgb(&mut rgb).changed() {
+                    let source = Source::Solid { color: rgb };
+                    actions.push(EditorAction::Continue(Command::SetSource { id, source }));
+                }
+                ui.label("Colour");
+            });
+        }
+        Source::Image { .. } if ui.button("Choose another image…").clicked() => {
+            actions.push(EditorAction::ChooseImage(id));
+        }
+        _ => {}
+    }
+    if let Some(problem) = (info.source_problem)(current) {
+        ui.colored_label(ui.visuals().warn_fg_color, problem);
     }
 }
 

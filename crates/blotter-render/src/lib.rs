@@ -47,8 +47,9 @@ pub struct FrameRef<'a> {
 /// built-in sources.
 pub fn source_key(source: &Source) -> Option<String> {
     match source {
-        Source::TestPattern => None,
+        Source::TestPattern | Source::Solid { .. } => None,
         Source::PipeWire { node } => Some(format!("pipewire:{node}")),
+        Source::Image { path } => Some(format!("image:{}", path.display())),
     }
 }
 
@@ -78,6 +79,8 @@ pub struct Renderer {
     u_bgr: Option<glow::UniformLocation>,
     u_opaque: Option<glow::UniformLocation>,
     u_multiply: Option<glow::UniformLocation>,
+    u_solid: Option<glow::UniformLocation>,
+    u_use_solid: Option<glow::UniformLocation>,
 }
 
 impl Renderer {
@@ -101,6 +104,8 @@ impl Renderer {
                 u_bgr: gl.get_uniform_location(program, "u_bgr"),
                 u_opaque: gl.get_uniform_location(program, "u_opaque"),
                 u_multiply: gl.get_uniform_location(program, "u_multiply"),
+                u_solid: gl.get_uniform_location(program, "u_solid"),
+                u_use_solid: gl.get_uniform_location(program, "u_use_solid"),
                 program,
                 meshes: HashMap::new(),
                 masks: mask::MaskRenderer::new(gl, flavor)?,
@@ -231,11 +236,20 @@ impl Renderer {
         }
     }
 
+    /// Whether the live source `key` (see [`source_key`]) has a picture.
+    pub fn has_source(&self, key: &str) -> bool {
+        self.sources.contains_key(key)
+    }
+
     /// Width and height of a source's current image, if it has one.
     pub fn source_size(&self, source: &Source) -> Option<(u32, u32)> {
-        match source_key(source) {
-            None => Some((test_pattern::SIZE as u32, test_pattern::SIZE as u32)),
-            Some(key) => self.sources.get(&key).map(|s| (s.width, s.height)),
+        match source {
+            Source::TestPattern => Some((test_pattern::SIZE as u32, test_pattern::SIZE as u32)),
+            Source::Solid { .. } => None,
+            _ => {
+                let key = source_key(source)?;
+                self.sources.get(&key).map(|s| (s.width, s.height))
+            }
         }
     }
 
@@ -271,7 +285,18 @@ impl Renderer {
                 None => (self.no_signal, false, false),
             },
         };
+        let solid = match source {
+            Source::Solid { color } => Some(color.map(|c| f32::from(c) / 255.0)),
+            _ => None,
+        };
         unsafe {
+            if let Some([r, g, b]) = solid {
+                gl.uniform_4_f32(self.u_solid.as_ref(), r, g, b, 1.0);
+            }
+            gl.uniform_1_f32(
+                self.u_use_solid.as_ref(),
+                f32::from(u8::from(solid.is_some())),
+            );
             gl.active_texture(glow::TEXTURE1);
             gl.bind_texture(glow::TEXTURE_2D, Some(q.mask));
             gl.active_texture(glow::TEXTURE0);

@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 use serde::{Deserialize, Serialize};
 
 use crate::geom::{Homography, UNIT_SQUARE, Vec2, clamp_unit, constrain_quad_corner};
@@ -15,7 +17,32 @@ pub enum Source {
     TestPattern,
     /// A PipeWire video source (Linux), identified by its `node.name`.
     PipeWire { node: String },
+    /// One colour, as sRGB bytes.
+    Solid { color: [u8; 3] },
+    /// A still image file (PNG, JPEG, WebP or BMP).
+    Image { path: PathBuf },
     // Planned: Syphon, Spout, Ndi, VideoFile.
+}
+
+/// Where to look for a file a project refers to, in order: the path as
+/// stored, then (relative paths, or a project folder moved to another
+/// machine) next to the project file, by the same relative path and then by
+/// file name alone.
+pub fn file_candidates(stored: &Path, project_dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut out = vec![];
+    if stored.is_absolute() {
+        out.push(stored.to_owned());
+    }
+    if let Some(dir) = project_dir {
+        if stored.is_relative() {
+            out.push(dir.join(stored));
+        }
+        if let Some(name) = stored.file_name() {
+            out.push(dir.join(name));
+        }
+    }
+    out.dedup();
+    out
 }
 
 /// A mapped surface: a source drawn into a quad on the output.
@@ -187,5 +214,26 @@ impl Project {
         self.surfaces
             .iter()
             .filter(move |s| s.visible && (s.solo || !soloing))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn candidates() {
+        let dir = Path::new("/shows/fest");
+        let abs = Path::new("/media/usb/loop.png");
+        assert_eq!(
+            file_candidates(abs, Some(dir)),
+            [abs.to_owned(), dir.join("loop.png")]
+        );
+        let rel = Path::new("art/loop.png");
+        assert_eq!(
+            file_candidates(rel, Some(dir)),
+            [dir.join("art/loop.png"), dir.join("loop.png")]
+        );
+        assert!(file_candidates(rel, None).is_empty());
     }
 }

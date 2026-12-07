@@ -1,0 +1,70 @@
+{
+ "blotter_project": 1,
+ "project": {
+  "surfaces": [
+   {
+    "id": 0,
+    "name": "Solid",
+    "source": {
+     "Solid": {
+      "color": [
+       255,
+       140,
+       0
+      ]
+     }
+    },
+    "corners": [
+     {
+      "x": 0.05,
+      "y": 0.05
+     },
+     {
+      "x": 0.95,
+      "y": 0.05
+     },
+     {
+      "x": 0.95,
+      "y": 0.95
+     },
+     {
+      "x": 0.05,
+      "y": 0.95
+     }
+    ],
+    "opacity": 1.0,
+    "visible": true
+   },
+   {
+    "id": 1,
+    "name": "Image",
+    "source": {
+     "Image": {
+      "path": "images-test.png"
+     }
+    },
+    "corners": [
+     {
+      "x": 0.15,
+      "y": 0.15
+     },
+     {
+      "x": 0.85,
+      "y": 0.15
+     },
+     {
+      "x": 0.85,
+      "y": 0.85
+     },
+     {
+      "x": 0.15,
+      "y": 0.85
+     }
+    ],
+    "opacity": 1.0,
+    "visible": true
+   }
+  ],
+  "next_id": 2
+ }
+}

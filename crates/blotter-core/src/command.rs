@@ -325,6 +325,11 @@ impl Command {
             Command::SetOpacity { id, .. } => Some((1, id, 0)),
             Command::SetInputCorner { id, corner, .. } => Some((6, id, corner)),
             Command::SetInput { id, .. } => Some((7, id, 0)),
+            // Dragging through colours in a picker is one step.
+            Command::SetSource {
+                id,
+                source: Source::Solid { .. },
+            } => Some((8, id, 0)),
             Command::SetMeshPoint { id, index, .. } => Some((2, id, index)),
             Command::SetMesh { id, .. } => Some((3, id, 0)),
             Command::SetMask { id, index, .. } => Some((4, id, index)),

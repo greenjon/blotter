@@ -39,7 +39,9 @@ and camera-based auto-calibration.
    hide, solo and lock. Lock protects the mapping (corners, mesh, masks,
    input region); source, opacity and blend stay adjustable live.
 6. **Built-in sources.** Solid colour, image, looping video file, and the
-   test pattern.
+   test pattern. ✅ Solid colour and images (PNG, JPEG, WebP, BMP; reloaded
+   when the file changes, found next to the project file if moved). Video
+   files: not yet.
 7. **Colour per surface.** Brightness, contrast, saturation, gamma and tint.
 8. **Editing aids.** Snapping, arrow-key nudging with a fine mode, editor
    zoom/pan, outlines and a selection highlight on the projector while

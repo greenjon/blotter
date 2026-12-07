@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use blotter_core::{History, Project, file};
+use blotter_core::{Command, History, Project, Source, file};
 use blotter_ui::EditorAction;
 
 use crate::session::SessionState;
@@ -13,6 +13,9 @@ use crate::{Dialog, Running, UserEvent};
 /// How long edits must pause before an autosave, so a drag doesn't write
 /// the file on every frame.
 const AUTOSAVE_DELAY: Duration = Duration::from_secs(1);
+
+/// Image types the image source can read.
+const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp"];
 
 impl Running {
     /// Records that the project or the session state changed.
@@ -48,6 +51,7 @@ impl Running {
                 None => self.start_dialog(Dialog::SaveAs),
             },
             EditorAction::SaveAs => self.start_dialog(Dialog::SaveAs),
+            EditorAction::ChooseImage(id) => self.start_dialog(Dialog::Image(id)),
             _ => {}
         }
     }
@@ -67,7 +71,11 @@ impl Running {
             return;
         }
         self.dialog_open = true;
-        let mut dialog = rfd::FileDialog::new().add_filter("Blotter project", &[file::EXTENSION]);
+        let mut dialog = rfd::FileDialog::new();
+        dialog = match kind {
+            Dialog::Image(_) => dialog.add_filter("Images", IMAGE_EXTENSIONS),
+            _ => dialog.add_filter("Blotter project", &[file::EXTENSION]),
+        };
         if let Some(dir) = self.project_path.as_deref().and_then(Path::parent) {
             dialog = dialog.set_directory(dir);
         }
@@ -76,6 +84,7 @@ impl Running {
         let run = move || {
             let path = match kind {
                 Dialog::Open => dialog.set_title("Open project").pick_file(),
+                Dialog::Image(_) => dialog.set_title("Choose image").pick_file(),
                 Dialog::SaveAs => dialog
                     .set_title("Save project as")
                     .set_file_name(file_name)
@@ -104,6 +113,11 @@ impl Running {
                 }
                 Err(e) => self.notify(format!("Could not open {}: {e}", path.display())),
             },
+            Dialog::Image(id) => {
+                let source = Source::Image { path };
+                let rest = self.apply(vec![EditorAction::Apply(Command::SetSource { id, source })]);
+                debug_assert!(rest.is_empty());
+            }
             Dialog::SaveAs => {
                 let path = if path.extension().is_some() {
                     path
