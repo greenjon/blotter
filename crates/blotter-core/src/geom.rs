@@ -11,6 +11,31 @@ impl Vec2 {
     pub const fn new(x: f32, y: f32) -> Self {
         Self { x, y }
     }
+
+    pub fn lerp(self, other: Self, t: f32) -> Self {
+        self + (other - self) * t
+    }
+}
+
+impl std::ops::Add for Vec2 {
+    type Output = Self;
+    fn add(self, o: Self) -> Self {
+        Self::new(self.x + o.x, self.y + o.y)
+    }
+}
+
+impl std::ops::Sub for Vec2 {
+    type Output = Self;
+    fn sub(self, o: Self) -> Self {
+        Self::new(self.x - o.x, self.y - o.y)
+    }
+}
+
+impl std::ops::Mul<f32> for Vec2 {
+    type Output = Self;
+    fn mul(self, k: f32) -> Self {
+        Self::new(self.x * k, self.y * k)
+    }
 }
 
 /// A projective map of the plane, stored as a 3x3 matrix in column-major
@@ -54,6 +79,32 @@ impl Homography {
 
         let m = [a, d, g, b, e, h, c, f, 1.0].map(|v| v as f32);
         m.iter().all(|v| v.is_finite()).then_some(Self(m))
+    }
+
+    /// The inverse map, or `None` if the matrix is singular.
+    pub fn inverse(&self) -> Option<Self> {
+        // Column-major: element (row r, column c) is m[c * 3 + r].
+        let m = self.0.map(f64::from);
+        let e = |r: usize, c: usize| m[c * 3 + r];
+        let cof = |r0, r1, c0, c1| e(r0, c0) * e(r1, c1) - e(r0, c1) * e(r1, c0);
+        // Adjugate (transpose of the cofactor matrix), column-major.
+        let adj = [
+            cof(1, 2, 1, 2),
+            -cof(1, 2, 0, 2),
+            cof(1, 2, 0, 1),
+            -cof(0, 2, 1, 2),
+            cof(0, 2, 0, 2),
+            -cof(0, 2, 0, 1),
+            cof(0, 1, 1, 2),
+            -cof(0, 1, 0, 2),
+            cof(0, 1, 0, 1),
+        ];
+        let det = e(0, 0) * adj[0] + e(0, 1) * adj[1] + e(0, 2) * adj[2];
+        if det.abs() < 1e-12 {
+            return None;
+        }
+        let inv = adj.map(|v| (v / det) as f32);
+        inv.iter().all(|v| v.is_finite()).then_some(Self(inv))
     }
 
     /// Applies the map to a point. Returns `None` where the map goes to infinity.
@@ -119,6 +170,25 @@ mod tests {
             h.apply(Vec2::new(0.5, 0.5)).unwrap(),
             Vec2::new(2.0, 4.0 / 3.0)
         ));
+    }
+
+    #[test]
+    fn inverse_round_trips() {
+        let quad = [
+            Vec2::new(-0.8, 0.7),
+            Vec2::new(0.6, 0.9),
+            Vec2::new(0.9, -0.5),
+            Vec2::new(-0.7, -0.8),
+        ];
+        let h = Homography::unit_square_to_quad(quad).unwrap();
+        let inv = h.inverse().unwrap();
+        for p in [
+            Vec2::new(0.25, 0.75),
+            Vec2::new(0.9, 0.1),
+            Vec2::new(0.5, 0.5),
+        ] {
+            assert!(close(inv.apply(h.apply(p).unwrap()).unwrap(), p), "{p:?}");
+        }
     }
 
     #[test]

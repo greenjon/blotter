@@ -25,8 +25,9 @@ and camera-based auto-calibration.
 1. ✅ **Project files.** Open, save and save as, with atomic writes. The current
    state is autosaved continuously, and Blotter resumes from it at launch,
    including the output window on the same monitor.
-2. **Mesh warp.** N×M control points joined by smooth Bézier curves, for
-   rounded and uneven surfaces. A quad is the 1×1 case.
+2. ✅ **Mesh warp.** A grid of up to 33×33 control points that bends a
+   surface smoothly (Catmull-Rom) or in straight segments, for rounded and
+   uneven surfaces. A plain quad is the 2×2 case.
 3. **Polygon surfaces and masks.** Arbitrary outlines, plus per-surface
    masks with feathered edges and an invert option.
 4. **Input region.** Each surface shows a chosen region of its source, so one

@@ -10,7 +10,7 @@ mod test_pattern;
 
 use std::collections::{BTreeSet, HashMap};
 
-use blotter_core::{Homography, Project, Source, Vec2};
+use blotter_core::{Homography, Mesh, Project, Source, SurfaceId, Vec2};
 use glow::HasContext;
 
 /// Which GL variant the context is. Chooses the shader `#version` header.
@@ -61,8 +61,7 @@ struct SourceTexture {
 
 pub struct Renderer {
     program: glow::Program,
-    vao: glow::VertexArray,
-    vbo: glow::Buffer,
+    meshes: HashMap<SurfaceId, GpuMesh>,
     test_pattern: glow::Texture,
     /// Shown on surfaces whose source has not delivered a frame.
     no_signal: glow::Texture,
@@ -82,18 +81,6 @@ impl Renderer {
         unsafe {
             let program = shader::link(gl, flavor, shader::WARP_VERT, shader::WARP_FRAG)?;
 
-            // Unit square as two triangles; each vertex is its own texture coordinate.
-            let verts: [f32; 12] = [0., 0., 1., 0., 1., 1., 0., 0., 1., 1., 0., 1.];
-            let vao = gl.create_vertex_array()?;
-            let vbo = gl.create_buffer()?;
-            gl.bind_vertex_array(Some(vao));
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
-            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, as_bytes(&verts), glow::STATIC_DRAW);
-            gl.enable_vertex_attrib_array(0);
-            gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 8, 0);
-            gl.bind_vertex_array(None);
-            gl.bind_buffer(glow::ARRAY_BUFFER, None);
-
             let test_pattern = test_pattern::upload(gl)?;
             let no_signal = gl.create_texture()?;
             upload_rgba(gl, no_signal, 1, 1, &[28, 30, 40, 255]);
@@ -105,8 +92,7 @@ impl Renderer {
                 u_bgr: gl.get_uniform_location(program, "u_bgr"),
                 u_opaque: gl.get_uniform_location(program, "u_opaque"),
                 program,
-                vao,
-                vbo,
+                meshes: HashMap::new(),
                 test_pattern,
                 no_signal,
                 sources: HashMap::new(),
@@ -179,7 +165,8 @@ impl Renderer {
     ///
     /// Sets all the GL state it needs, so it can be interleaved with other
     /// renderers (such as egui's) on the same context.
-    pub fn draw(&self, gl: &glow::Context, project: &Project, viewport: Viewport) {
+    pub fn draw(&mut self, gl: &glow::Context, project: &Project, viewport: Viewport) {
+        self.sync_meshes(gl, project);
         // SAFETY: GL calls on a current context using objects owned by `self`.
         unsafe {
             gl.viewport(viewport.x, viewport.y, viewport.width, viewport.height);
@@ -200,13 +187,15 @@ impl Renderer {
             );
 
             gl.use_program(Some(self.program));
-            gl.bind_vertex_array(Some(self.vao));
             gl.active_texture(glow::TEXTURE0);
             gl.uniform_1_i32(self.u_texture.as_ref(), 0);
 
             for surface in project.surfaces.iter().filter(|s| s.visible) {
                 let Some(h) = Homography::unit_square_to_quad(surface.corners.map(to_ndc)) else {
                     continue; // Degenerate quad: nothing sensible to draw.
+                };
+                let Some(mesh) = self.meshes.get(&surface.id) else {
+                    continue;
                 };
                 let (texture, bgr, opaque) = match source_key(&surface.source) {
                     None => (self.test_pattern, false, false),
@@ -220,7 +209,8 @@ impl Renderer {
                 gl.uniform_1_f32(self.u_opaque.as_ref(), f32::from(u8::from(opaque)));
                 gl.uniform_matrix_3_f32_slice(self.u_homography.as_ref(), false, &h.0);
                 gl.uniform_1_f32(self.u_opacity.as_ref(), surface.opacity);
-                gl.draw_arrays(glow::TRIANGLES, 0, 6);
+                gl.bind_vertex_array(Some(mesh.vao));
+                gl.draw_elements(glow::TRIANGLES, mesh.index_count, glow::UNSIGNED_INT, 0);
             }
 
             gl.bind_vertex_array(None);
@@ -234,12 +224,113 @@ impl Renderer {
         // SAFETY: deletes objects created in `new`; `self` is not used afterwards.
         unsafe {
             gl.delete_program(self.program);
-            gl.delete_vertex_array(self.vao);
-            gl.delete_buffer(self.vbo);
+            for m in self.meshes.values() {
+                m.delete(gl);
+            }
             gl.delete_texture(self.test_pattern);
             gl.delete_texture(self.no_signal);
             for s in self.sources.values() {
                 gl.delete_texture(s.texture);
+            }
+        }
+    }
+}
+
+/// A surface's tessellated mesh on the GPU.
+struct GpuMesh {
+    /// The mesh these buffers were built from, to detect changes.
+    mesh: Mesh,
+    vao: glow::VertexArray,
+    vbo: glow::Buffer,
+    ebo: glow::Buffer,
+    index_count: i32,
+}
+
+impl GpuMesh {
+    /// # Safety
+    /// A GL context must be current.
+    unsafe fn new(gl: &glow::Context, mesh: &Mesh) -> Result<Self, String> {
+        unsafe {
+            let vao = gl.create_vertex_array()?;
+            let vbo = gl.create_buffer()?;
+            let ebo = gl.create_buffer()?;
+            gl.bind_vertex_array(Some(vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
+            // The element buffer binding is part of the VAO's state.
+            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ebo));
+            gl.enable_vertex_attrib_array(0);
+            gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 16, 0);
+            gl.enable_vertex_attrib_array(1);
+            gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, 16, 8);
+            gl.bind_vertex_array(None);
+            gl.bind_buffer(glow::ARRAY_BUFFER, None);
+            let mut m = Self {
+                mesh: mesh.clone(),
+                vao,
+                vbo,
+                ebo,
+                index_count: 0,
+            };
+            m.upload(gl, mesh);
+            Ok(m)
+        }
+    }
+
+    /// # Safety
+    /// A GL context must be current.
+    unsafe fn upload(&mut self, gl: &glow::Context, mesh: &Mesh) {
+        let (vertices, indices) = mesh.tessellate();
+        let vertices: Vec<f32> = vertices.into_iter().flatten().collect();
+        unsafe {
+            gl.bind_vertex_array(Some(self.vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vbo));
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, as_bytes(&vertices), glow::DYNAMIC_DRAW);
+            gl.buffer_data_u8_slice(
+                glow::ELEMENT_ARRAY_BUFFER,
+                u32_bytes(&indices),
+                glow::DYNAMIC_DRAW,
+            );
+            gl.bind_vertex_array(None);
+            gl.bind_buffer(glow::ARRAY_BUFFER, None);
+        }
+        self.mesh = mesh.clone();
+        self.index_count = indices.len() as i32;
+    }
+
+    /// # Safety
+    /// A GL context must be current; `self` must not be used afterwards.
+    unsafe fn delete(&self, gl: &glow::Context) {
+        unsafe {
+            gl.delete_vertex_array(self.vao);
+            gl.delete_buffer(self.vbo);
+            gl.delete_buffer(self.ebo);
+        }
+    }
+}
+
+impl Renderer {
+    /// Builds, updates or frees GPU meshes so they match the project.
+    fn sync_meshes(&mut self, gl: &glow::Context, project: &Project) {
+        // SAFETY: GL calls on a current context, on objects owned by `self.meshes`.
+        unsafe {
+            self.meshes.retain(|id, m| {
+                let keep = project.surface(*id).is_some();
+                if !keep {
+                    m.delete(gl);
+                }
+                keep
+            });
+            for surface in &project.surfaces {
+                match self.meshes.get_mut(&surface.id) {
+                    Some(m) if m.mesh == surface.mesh => {}
+                    Some(m) => m.upload(gl, &surface.mesh),
+                    None => match GpuMesh::new(gl, &surface.mesh) {
+                        Ok(m) => {
+                            self.meshes.insert(surface.id, m);
+                        }
+                        Err(e) => log::error!("could not create mesh buffers: {e}"),
+                    },
+                }
             }
         }
     }
@@ -285,6 +376,11 @@ unsafe fn upload_rgba(
 /// Normalized output coordinates (origin top-left, y down) to GL clip space.
 fn to_ndc(p: Vec2) -> Vec2 {
     Vec2::new(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0)
+}
+
+fn u32_bytes(data: &[u32]) -> &[u8] {
+    // SAFETY: u32 has no padding and any byte pattern is a valid u8.
+    unsafe { std::slice::from_raw_parts(data.as_ptr().cast(), std::mem::size_of_val(data)) }
 }
 
 fn as_bytes(data: &[f32]) -> &[u8] {

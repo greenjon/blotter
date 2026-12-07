@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
-use crate::geom::Vec2;
+use crate::geom::{Homography, Vec2};
+use crate::mesh::Mesh;
 
 /// Stable identifier for a surface within a project.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -26,7 +27,11 @@ pub struct Surface {
     pub name: String,
     pub source: Source,
     /// Top-left, top-right, bottom-right, bottom-left (of the source image).
+    /// These set the surface's perspective.
     pub corners: [Vec2; 4],
+    /// Bends the surface within its corners. Older files have none: a plain quad.
+    #[serde(default)]
+    pub mesh: Mesh,
     pub opacity: f32,
     pub visible: bool,
 }
@@ -43,9 +48,16 @@ impl Surface {
                 Vec2::new(0.75, 0.75),
                 Vec2::new(0.25, 0.75),
             ],
+            mesh: Mesh::default(),
             opacity: 1.0,
             visible: true,
         }
+    }
+
+    /// Maps the surface's local unit square onto output coordinates, or
+    /// `None` if the corners are degenerate.
+    pub fn homography(&self) -> Option<Homography> {
+        Homography::unit_square_to_quad(self.corners)
     }
 }
 

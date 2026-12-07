@@ -3,6 +3,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::geom::Vec2;
+use crate::mesh::Mesh;
 use crate::model::{Project, Source, Surface, SurfaceId};
 
 /// A change to a [`Project`]. Every edit goes through a command, so every edit
@@ -25,6 +26,17 @@ pub enum Command {
         id: SurfaceId,
         corner: usize,
         pos: Vec2,
+    },
+    /// Move a non-corner mesh point, in the surface's local space.
+    SetMeshPoint {
+        id: SurfaceId,
+        index: usize,
+        pos: Vec2,
+    },
+    /// Replace the whole mesh (resize, reset, change interpolation).
+    SetMesh {
+        id: SurfaceId,
+        mesh: Mesh,
     },
     SetOpacity {
         id: SurfaceId,
@@ -49,6 +61,8 @@ pub enum CommandError {
     NoSuchSurface(SurfaceId),
     DuplicateSurface(SurfaceId),
     NoSuchCorner(usize),
+    /// Out of range, or one of the mesh's fixed corners.
+    NotAMovablePoint(usize),
 }
 
 impl fmt::Display for CommandError {
@@ -57,6 +71,7 @@ impl fmt::Display for CommandError {
             Self::NoSuchSurface(id) => write!(f, "no surface with id {}", id.0),
             Self::DuplicateSurface(id) => write!(f, "a surface with id {} already exists", id.0),
             Self::NoSuchCorner(i) => write!(f, "corner index {i} is out of range 0..4"),
+            Self::NotAMovablePoint(i) => write!(f, "mesh point {i} does not exist or is a corner"),
         }
     }
 }
@@ -102,6 +117,23 @@ impl Command {
                     pos: old,
                 }
             }
+            SetMeshPoint { id, index, pos } => {
+                let s = project.surface_mut(id).ok_or(missing(id))?;
+                let old = s
+                    .mesh
+                    .set_point(index, pos)
+                    .ok_or(CommandError::NotAMovablePoint(index))?;
+                SetMeshPoint {
+                    id,
+                    index,
+                    pos: old,
+                }
+            }
+            SetMesh { id, mesh } => {
+                let s = project.surface_mut(id).ok_or(missing(id))?;
+                let old = std::mem::replace(&mut s.mesh, mesh);
+                SetMesh { id, mesh: old }
+            }
             SetOpacity { id, opacity } => {
                 let s = project.surface_mut(id).ok_or(missing(id))?;
                 let old = std::mem::replace(&mut s.opacity, opacity.clamp(0.0, 1.0));
@@ -131,6 +163,8 @@ impl Command {
         match *self {
             Command::SetCorner { id, corner, .. } => Some((0, id, corner)),
             Command::SetOpacity { id, .. } => Some((1, id, 0)),
+            Command::SetMeshPoint { id, index, .. } => Some((2, id, index)),
+            Command::SetMesh { id, .. } => Some((3, id, 0)),
             _ => None,
         }
     }
@@ -285,6 +319,43 @@ mod tests {
         h.undo(&mut p);
         assert_eq!(p.surfaces[0].corners[2], start);
         assert!(!h.can_undo());
+    }
+
+    #[test]
+    fn mesh_commands_undo() {
+        let mut p = Project::with_default_surface();
+        let mut h = History::default();
+        let id = first_id(&p);
+        let original = p.clone();
+
+        h.apply(
+            &mut p,
+            Command::SetMesh {
+                id,
+                mesh: Mesh::grid(3, 3),
+            },
+        )
+        .unwrap();
+        for step in 0..5 {
+            let pos = Vec2::new(0.5, 0.5 + step as f32 * 0.01);
+            h.apply_merging(&mut p, Command::SetMeshPoint { id, index: 4, pos })
+                .unwrap();
+        }
+        assert_eq!(p.surfaces[0].mesh.points()[4], Vec2::new(0.5, 0.54));
+        assert_eq!(
+            Command::SetMeshPoint {
+                id,
+                index: 0,
+                pos: Vec2::default()
+            }
+            .apply(&mut p),
+            Err(CommandError::NotAMovablePoint(0))
+        );
+
+        h.undo(&mut p); // the whole drag
+        assert!(p.surfaces[0].mesh.is_unbent());
+        h.undo(&mut p); // the resize
+        assert_eq!(p, original);
     }
 
     #[test]

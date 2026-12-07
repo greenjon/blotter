@@ -7,13 +7,14 @@ use glow::HasContext;
 use crate::GlFlavor;
 
 pub const WARP_VERT: &str = r#"
-layout(location = 0) in vec2 a_uv;
-uniform mat3 u_homography;
+layout(location = 0) in vec2 a_local; // position in the surface's unit square, after mesh bending
+layout(location = 1) in vec2 a_uv;    // texture coordinate
+uniform mat3 u_homography;            // unit square -> clip space, from the surface's corners
 out vec2 v_uv;
 
 void main() {
     v_uv = a_uv;
-    vec3 p = u_homography * vec3(a_uv, 1.0);
+    vec3 p = u_homography * vec3(a_local, 1.0);
     // Passing w through gives perspective-correct interpolation of v_uv.
     gl_Position = vec4(p.xy, 0.0, p.z);
 }

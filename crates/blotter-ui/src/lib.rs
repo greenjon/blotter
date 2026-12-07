@@ -1,7 +1,7 @@
 //! The egui editor. It reads the [`Project`] and returns [`EditorAction`]s;
 //! it never changes the project or touches GL state itself.
 
-use blotter_core::{Command, Project, Source, SurfaceId, Vec2};
+use blotter_core::{Command, Interpolation, MAX_POINTS, Mesh, Project, Source, SurfaceId, Vec2};
 use egui::{Color32, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Sense, Stroke};
 
 /// What the editor wants done this frame, in order.
@@ -67,6 +67,7 @@ pub struct Editor {
 }
 
 const HANDLE_RADIUS: f32 = 7.0;
+const POINT_RADIUS: f32 = 5.0;
 
 impl Editor {
     /// Builds the editor UI. Returns the actions to apply and the rectangle
@@ -182,6 +183,7 @@ impl Editor {
                 actions.push(gesture(&r, Command::SetOpacity { id, opacity }));
             }
             source_picker(ui, id, &s.source, info.pipewire_sources, actions);
+            mesh_controls(ui, id, &s.mesh, actions);
             if ui.button("Remove surface").clicked() {
                 actions.push(EditorAction::Apply(Command::RemoveSurface { id }));
             }
@@ -281,13 +283,63 @@ impl Editor {
             } else {
                 Color32::from_gray(160)
             };
-            let pts = s.corners.map(to_screen);
-            painter.add(egui::Shape::closed_line(
-                pts.to_vec(),
-                Stroke::new(1.0, colour),
-            ));
+            let homography = s.homography();
+            let local_to_screen = |p: Vec2| homography.and_then(|h| h.apply(p)).map(to_screen);
 
-            for (corner, &centre) in pts.iter().enumerate() {
+            // Outline along the (possibly curved) mesh boundary.
+            let outline: Vec<Pos2> = mesh_outline(&s.mesh)
+                .into_iter()
+                .filter_map(local_to_screen)
+                .collect();
+            if outline.len() > 2 {
+                painter.add(egui::Shape::closed_line(outline, Stroke::new(1.0, colour)));
+            } else {
+                let pts = s.corners.map(to_screen).to_vec();
+                painter.add(egui::Shape::closed_line(pts, Stroke::new(1.0, colour)));
+            }
+
+            if selected
+                && let Some(h) = homography
+                && let Some(inverse) = h.inverse()
+            {
+                let grid = Stroke::new(1.0, colour.gamma_multiply(0.45));
+                for line in mesh_grid_lines(&s.mesh) {
+                    let pts: Vec<Pos2> = line.into_iter().filter_map(local_to_screen).collect();
+                    painter.add(egui::Shape::line(pts, grid));
+                }
+                for (index, &local) in s.mesh.points().iter().enumerate() {
+                    if s.mesh.is_corner(index) {
+                        continue;
+                    }
+                    let Some(centre) = local_to_screen(local) else {
+                        continue;
+                    };
+                    let hit = Rect::from_center_size(centre, egui::Vec2::splat(POINT_RADIUS * 3.0));
+                    let id = ui.make_persistent_id(("mesh-point", s.id, index));
+                    let r = ui.interact(hit, id, Sense::drag());
+                    if r.dragged()
+                        && let Some(pos) = r.interact_pointer_pos()
+                        && let Some(local) = inverse.apply(from_screen(pos))
+                    {
+                        let cmd = Command::SetMeshPoint {
+                            id: s.id,
+                            index,
+                            pos: local,
+                        };
+                        actions.push(gesture(&r, cmd));
+                    }
+                    let fill = if r.hovered() || r.dragged() {
+                        colour
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    painter.circle(centre, POINT_RADIUS, fill, Stroke::new(1.5, colour));
+                }
+            }
+
+            // Corners last, so they win over mesh points next to them.
+            for (corner, &corner_pos) in s.corners.iter().enumerate() {
+                let centre = to_screen(corner_pos);
                 let hit = Rect::from_center_size(centre, egui::Vec2::splat(HANDLE_RADIUS * 3.0));
                 let r = ui.interact(
                     hit,
@@ -316,6 +368,96 @@ impl Editor {
             }
         }
     }
+}
+
+/// Samples per span when drawing mesh curves in the editor.
+const CURVE_SAMPLES: usize = 12;
+
+/// Local-space points along the mesh boundary, clockwise from the top-left.
+fn mesh_outline(mesh: &Mesh) -> Vec<Vec2> {
+    let nu = (mesh.cols() - 1) * CURVE_SAMPLES;
+    let nv = (mesh.rows() - 1) * CURVE_SAMPLES;
+    let u = |i: usize| i as f32 / nu as f32;
+    let v = |j: usize| j as f32 / nv as f32;
+    let mut pts = Vec::with_capacity(2 * (nu + nv));
+    pts.extend((0..nu).map(|i| mesh.eval(u(i), 0.0)));
+    pts.extend((0..nv).map(|j| mesh.eval(1.0, v(j))));
+    pts.extend((1..=nu).rev().map(|i| mesh.eval(u(i), 1.0)));
+    pts.extend((1..=nv).rev().map(|j| mesh.eval(0.0, v(j))));
+    pts
+}
+
+/// Local-space polylines along the mesh's inner control rows and columns.
+fn mesh_grid_lines(mesh: &Mesh) -> Vec<Vec<Vec2>> {
+    let (cols, rows) = (mesh.cols(), mesh.rows());
+    let nu = (cols - 1) * CURVE_SAMPLES;
+    let nv = (rows - 1) * CURVE_SAMPLES;
+    let mut lines = Vec::new();
+    for r in 1..rows - 1 {
+        let v = r as f32 / (rows - 1) as f32;
+        lines.push(
+            (0..=nu)
+                .map(|i| mesh.eval(i as f32 / nu as f32, v))
+                .collect(),
+        );
+    }
+    for c in 1..cols - 1 {
+        let u = c as f32 / (cols - 1) as f32;
+        lines.push(
+            (0..=nv)
+                .map(|j| mesh.eval(u, j as f32 / nv as f32))
+                .collect(),
+        );
+    }
+    lines
+}
+
+/// Side-panel controls for the selected surface's mesh.
+fn mesh_controls(ui: &mut egui::Ui, id: SurfaceId, mesh: &Mesh, actions: &mut Vec<EditorAction>) {
+    ui.horizontal(|ui| {
+        ui.label("Mesh");
+        let (mut cols, mut rows) = (mesh.cols(), mesh.rows());
+        let rc = ui
+            .add(egui::DragValue::new(&mut cols).range(2..=MAX_POINTS))
+            .on_hover_text("Control points across");
+        ui.label("×");
+        let rr = ui
+            .add(egui::DragValue::new(&mut rows).range(2..=MAX_POINTS))
+            .on_hover_text("Control points down");
+        if (rc.changed() || rr.changed()) && (cols, rows) != (mesh.cols(), mesh.rows()) {
+            let r = if rc.changed() { &rc } else { &rr };
+            let cmd = Command::SetMesh {
+                id,
+                mesh: mesh.resampled(cols, rows),
+            };
+            actions.push(gesture(r, cmd));
+        }
+    });
+    ui.horizontal(|ui| {
+        let mut smooth = mesh.interpolation == Interpolation::Smooth;
+        if ui
+            .checkbox(&mut smooth, "Smooth")
+            .on_hover_text("Curve smoothly through the points instead of straight between them")
+            .changed()
+        {
+            let mut m = mesh.clone();
+            m.interpolation = if smooth {
+                Interpolation::Smooth
+            } else {
+                Interpolation::Linear
+            };
+            actions.push(EditorAction::Apply(Command::SetMesh { id, mesh: m }));
+        }
+        if ui
+            .add_enabled(!mesh.is_unbent(), egui::Button::new("Flatten"))
+            .on_hover_text("Put every mesh point back on an even grid")
+            .clicked()
+        {
+            let mut m = Mesh::grid(mesh.cols(), mesh.rows());
+            m.interpolation = mesh.interpolation;
+            actions.push(EditorAction::Apply(Command::SetMesh { id, mesh: m }));
+        }
+    });
 }
 
 fn source_picker(

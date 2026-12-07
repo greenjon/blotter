@@ -96,6 +96,22 @@ blotter         the binary: windows, event loop, mode selection
 - The Android build is the same binary, which gives both Android roles without
   a second codebase.
 
+## Surfaces and warping
+
+- A surface's four **corners** define a perspective map (a homography) from
+  its local unit square onto the output.
+- Its **mesh** is a grid of control points in that local square. The four
+  corner points are fixed; the corners above place them. So moving a corner
+  carries the whole mesh along in perspective, and an unbent mesh of any size
+  renders exactly like a plain perspective quad.
+- Mesh points are joined by Catmull-Rom curves, which pass through every
+  point, so what you drag is where the image goes. Linear interpolation is
+  the alternative. Bézier meshes with separate tangent handles were rejected:
+  they double the handles to manage for little extra control.
+- Rendering tessellates the mesh (up to 16 cells per span), caches the
+  vertices per surface, and applies the corner homography in the vertex
+  shader. Texturing stays perspective-correct inside every cell.
+
 ## Video input
 
 ### PipeWire (implemented)
