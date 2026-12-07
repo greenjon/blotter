@@ -100,6 +100,39 @@ impl OverlayRenderer {
         }
     }
 
+    /// Covers `viewport` with a colour (straight RGBA), blended over what is
+    /// there.
+    ///
+    /// # Safety
+    /// A GL context must be current.
+    pub(crate) unsafe fn fill(&self, gl: &glow::Context, viewport: Viewport, color: [f32; 4]) {
+        let square: [f32; 12] = [
+            -1.0, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, 1.0,
+        ];
+        unsafe {
+            gl.viewport(viewport.x, viewport.y, viewport.width, viewport.height);
+            gl.disable(glow::SCISSOR_TEST);
+            gl.enable(glow::BLEND);
+            gl.blend_equation(glow::FUNC_ADD);
+            gl.blend_func_separate(
+                glow::SRC_ALPHA,
+                glow::ONE_MINUS_SRC_ALPHA,
+                glow::ONE,
+                glow::ONE_MINUS_SRC_ALPHA,
+            );
+            gl.use_program(Some(self.program));
+            gl.bind_vertex_array(Some(self.vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vbo));
+            let [r, g, b, a] = color;
+            gl.uniform_4_f32(self.u_color.as_ref(), r, g, b, a);
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, as_bytes(&square), glow::STREAM_DRAW);
+            gl.draw_arrays(glow::TRIANGLES, 0, 6);
+            gl.bind_vertex_array(None);
+            gl.bind_buffer(glow::ARRAY_BUFFER, None);
+            gl.use_program(None);
+        }
+    }
+
     /// # Safety
     /// A GL context must be current; `self` must not be used afterwards.
     pub(crate) unsafe fn destroy(&self, gl: &glow::Context) {

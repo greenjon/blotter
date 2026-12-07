@@ -1,6 +1,7 @@
 //! Blotter's executable: owns the windows, the GL context and the event loop.
 
 mod args;
+mod control;
 mod document;
 mod gl_window;
 mod live;
@@ -11,7 +12,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use blotter_core::{History, Project, SceneId, Source, Surface, SurfaceId, file, file_candidates};
+use blotter_core::{
+    Command, ControlAction, History, MidiBinding, MidiInput, Project, SceneId, Source, Surface,
+    SurfaceId, file, file_candidates,
+};
 use blotter_input::{InputKey, Inputs, WantedFiles};
 use blotter_render::{FrameRef, Outline, Renderer, View, Viewport, source_key};
 use blotter_ui::{Editor, EditorAction, EditorInfo, SourceChoice};
@@ -25,6 +29,8 @@ use winit::monitor::MonitorHandle;
 use winit::window::{Fullscreen, Window, WindowId};
 
 use crate::args::Args;
+use crate::control::osc::{OscCommand, OscServer, Ref};
+use crate::control::{ControlEvent, MidiMapper, midi::Midi};
 use crate::gl_window::{Gl, GlWindow};
 use crate::live::Live;
 use crate::session::Session;
@@ -108,6 +114,8 @@ enum UserEvent {
     Wake(Duration),
     /// A file dialog closed, with the chosen path if any.
     DialogClosed(Dialog, Option<PathBuf>),
+    /// From a MIDI controller or OSC.
+    Control(ControlEvent),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -176,6 +184,16 @@ struct Running {
     show_mode: bool,
     /// Scene changes and the automatic cycle.
     live: Live,
+    /// `None` in smoke tests.
+    midi: Option<Midi>,
+    midi_map: MidiMapper,
+    /// The action waiting for a MIDI control to be moved.
+    learning: Option<ControlAction>,
+    osc: Option<OscServer>,
+    /// Whether OSC is listening, or why not, for the editor.
+    osc_status: Option<String>,
+    /// A port OSC could not listen on, so it isn't retried every frame.
+    osc_failed: Option<u16>,
 }
 
 impl App {
@@ -228,6 +246,7 @@ impl App {
         };
         let mut show_mode = self.args.show;
         let mut active_scene = None;
+        let mut master = 1.0;
         let (mut project, project_path, dirty, resume_monitor, autosaved) =
             match (&self.args.project, resumed) {
                 (Some(path), _) => {
@@ -239,6 +258,7 @@ impl App {
                     log::info!("resuming the last session");
                     show_mode |= state.show_mode;
                     active_scene = state.active_scene;
+                    master = state.master.clamp(0.0, 1.0);
                     (
                         p,
                         state.project_path,
@@ -305,7 +325,22 @@ impl App {
             title: String::new(),
             resume_monitor,
             show_mode,
-            live: Live::new(active_scene),
+            live: {
+                let mut live = Live::new(active_scene);
+                live.master = master;
+                live
+            },
+            midi: self.args.smoke_frames.is_none().then(|| {
+                let proxy = self.proxy.clone();
+                Midi::start(move |event| {
+                    let _ = proxy.send_event(UserEvent::Control(ControlEvent::Midi(event)));
+                })
+            }),
+            midi_map: MidiMapper::default(),
+            learning: None,
+            osc: None,
+            osc_status: None,
+            osc_failed: None,
         })
     }
 
@@ -420,6 +455,10 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::DialogClosed(kind, path) => {
                 r.dialog_closed(kind, path);
+                r.editor_window.window.request_redraw();
+            }
+            UserEvent::Control(event) => {
+                r.handle_control(event);
                 r.editor_window.window.request_redraw();
             }
         }
@@ -537,6 +576,169 @@ impl Running {
         }
     }
 
+    fn step_scene(&mut self, step: isize) {
+        if self.live.step(&mut self.project, step, Instant::now()) {
+            self.mark_changed();
+            self.autosaved_rev = None;
+        }
+    }
+
+    fn set_master(&mut self, level: f32) {
+        self.live.master = level.clamp(0.0, 1.0);
+        // Session state: saved once the fader rests.
+        self.autosaved_rev = None;
+        self.last_change = Instant::now();
+    }
+
+    fn set_blackout(&mut self, on: bool) {
+        if self.live.blackout != on {
+            log::info!("blackout {}", if on { "on" } else { "off" });
+            self.live.blackout = on;
+        }
+    }
+
+    /// A change of look from a controller: fader moves merge into one undo step.
+    fn live_edit(&mut self, cmd: Command) {
+        let rest = self.apply(vec![EditorAction::Continue(cmd)]);
+        debug_assert!(rest.is_empty());
+    }
+
+    /// Starts, moves or stops the OSC listener to match the project.
+    fn sync_osc(&mut self) {
+        let wanted = self.project.control.osc_port;
+        if self.osc.as_ref().map(|o| o.port) == wanted {
+            return;
+        }
+        self.osc = None;
+        let Some(port) = wanted else {
+            self.osc_status = None;
+            self.osc_failed = None;
+            return;
+        };
+        if self.osc_failed == Some(port) {
+            return;
+        }
+        let proxy = self.proxy.clone();
+        match OscServer::start(port, move |cmd| {
+            let _ = proxy.send_event(UserEvent::Control(ControlEvent::Osc(cmd)));
+        }) {
+            Ok(server) => {
+                self.osc = Some(server);
+                self.osc_status = Some(format!("Listening on port {port}"));
+                self.osc_failed = None;
+            }
+            Err(e) => {
+                log::error!("{e}");
+                self.osc_status = Some(e);
+                self.osc_failed = Some(port);
+            }
+        }
+    }
+
+    fn handle_control(&mut self, event: ControlEvent) {
+        match event {
+            ControlEvent::Midi(ev) => {
+                if let Some(action) = self.learning.take() {
+                    if matches!(ev.input, MidiInput::Note { .. }) && ev.value == 0 {
+                        // A key released: wait for a press.
+                        self.learning = Some(action);
+                        return;
+                    }
+                    log::info!("MIDI {} bound to {}", ev.input, action.label(&self.project));
+                    let mut control = self.project.control.clone();
+                    control.midi.retain(|b| b.input != ev.input);
+                    control.midi.push(MidiBinding {
+                        input: ev.input,
+                        action,
+                    });
+                    let rest =
+                        self.apply(vec![EditorAction::Apply(Command::SetControl { control })]);
+                    debug_assert!(rest.is_empty());
+                    // Note the CC's value, so the same move doesn't also fire.
+                    self.midi_map.map(&[], ev);
+                    return;
+                }
+                let bindings = self.project.control.midi.clone();
+                for (action, level) in self.midi_map.map(&bindings, ev) {
+                    self.control_action(action, level);
+                }
+            }
+            ControlEvent::Osc(cmd) => self.osc_command(cmd),
+        }
+    }
+
+    fn control_action(&mut self, action: ControlAction, level: f32) {
+        match action {
+            ControlAction::RecallScene(id) => self.recall_scene(id, None),
+            ControlAction::NextScene => self.step_scene(1),
+            ControlAction::PreviousScene => self.step_scene(-1),
+            ControlAction::Blackout => self.set_blackout(!self.live.blackout),
+            ControlAction::Master => self.set_master(level),
+            ControlAction::Opacity(id) => {
+                self.live_edit(Command::SetOpacity { id, opacity: level })
+            }
+        }
+    }
+
+    fn osc_command(&mut self, cmd: OscCommand) {
+        log::debug!("OSC: {cmd:?}");
+        match cmd {
+            OscCommand::Scene(scene, fade) => {
+                let id = match scene {
+                    Ref::Number(n) => n
+                        .checked_sub(1)
+                        .and_then(|i| self.project.scenes.get(i))
+                        .map(|s| s.id),
+                    Ref::Name(name) => find_scene(&self.project, &name),
+                };
+                match id {
+                    Some(id) => self.recall_scene(id, fade),
+                    None => log::warn!("OSC: no such scene"),
+                }
+            }
+            OscCommand::Step(step) => self.step_scene(step),
+            OscCommand::Master(level) => self.set_master(level),
+            OscCommand::Blackout(on) => self.set_blackout(on.unwrap_or(!self.live.blackout)),
+            OscCommand::Fade(seconds) => {
+                let mut settings = self.project.scene_settings;
+                settings.fade = seconds;
+                self.live_edit(Command::SetSceneSettings { settings });
+            }
+            OscCommand::Opacity(surface, opacity) => {
+                if let Some(id) = self.find_surface(&surface) {
+                    self.live_edit(Command::SetOpacity { id, opacity });
+                }
+            }
+            OscCommand::Visible(surface, visible) => {
+                if let Some(id) = self.find_surface(&surface) {
+                    let rest = self.apply(vec![EditorAction::Apply(Command::SetVisible {
+                        id,
+                        visible,
+                    })]);
+                    debug_assert!(rest.is_empty());
+                }
+            }
+        }
+    }
+
+    /// A surface by name, or by number as listed in the editor (top first).
+    fn find_surface(&self, surface: &Ref) -> Option<SurfaceId> {
+        let found = match surface {
+            Ref::Number(n) => n
+                .checked_sub(1)
+                .and_then(|i| self.project.surfaces.iter().rev().nth(i)),
+            Ref::Name(name) => self
+                .project
+                .surfaces
+                .iter()
+                .find(|s| s.name.eq_ignore_ascii_case(name)),
+        };
+        if found.is_none() {
+            log::warn!("OSC: no surface {surface:?}");
+        }
+        found.map(|s| s.id)
+    }
+
     /// Uploads new video frames and starts or stops streams to match the project.
     fn update_inputs(&mut self) {
         let wanted: BTreeSet<String> = self
@@ -606,6 +808,7 @@ impl Running {
             return None;
         }
         self.update_inputs();
+        self.sync_osc();
         let ready = self.files_ready();
         if self.live.tick(&mut self.project, Instant::now(), ready) {
             self.mark_changed();
@@ -631,10 +834,19 @@ impl Running {
                     Ok(())
                 }
                 EditorAction::StepScene(step) => {
-                    if self.live.step(&mut self.project, step, Instant::now()) {
-                        self.mark_changed();
-                        self.autosaved_rev = None;
-                    }
+                    self.step_scene(step);
+                    Ok(())
+                }
+                EditorAction::SetMaster(level) => {
+                    self.set_master(level);
+                    Ok(())
+                }
+                EditorAction::SetBlackout(on) => {
+                    self.set_blackout(on);
+                    Ok(())
+                }
+                EditorAction::LearnMidi(action) => {
+                    self.learning = action;
                     Ok(())
                 }
                 file_action => {
@@ -672,6 +884,7 @@ impl Running {
             })
             .collect();
         let project_name = self.project_name();
+        let midi_ports = self.midi.as_ref().map(Midi::ports).unwrap_or_default();
         let output_size = self
             .output
             .as_ref()
@@ -704,6 +917,11 @@ impl Running {
                 .live
                 .cycle_due(&self.project)
                 .map(|t| t.saturating_duration_since(Instant::now()).as_secs_f32()),
+            master: self.live.master,
+            blackout: self.live.blackout,
+            osc_status: self.osc_status.as_deref(),
+            midi_ports: &midi_ports,
+            learning: self.learning.as_ref(),
         };
         let nothing = blotter_ui::Preview {
             clip: egui::Rect::NOTHING,
@@ -889,6 +1107,7 @@ fn draw_project(
         Some((from, t)) => renderer.draw_fade(gl, from, project, t, viewport, view),
         None => renderer.draw(gl, project, viewport, view),
     }
+    renderer.draw_level(gl, viewport, view, live.level());
 }
 
 /// A scene by its number in the list (1 = first) or its name.

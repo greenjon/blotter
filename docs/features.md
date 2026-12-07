@@ -55,7 +55,7 @@ and camera-based auto-calibration.
 2. ✅ **Scenes.** Snapshots of which source each surface shows, plus
    visibility, opacity and colour. Crossfade between scenes, and cycle
    through them automatically on a timer for unattended variety.
-3. **Live control.** Keyboard shortcuts, MIDI and OSC to trigger scenes and
+3. ✅ **Live control.** Keyboard shortcuts, MIDI and OSC to trigger scenes and
    adjust levels.
 4. **Remote control.** The same binary in controller mode on an Android
    phone or tablet, over the network.

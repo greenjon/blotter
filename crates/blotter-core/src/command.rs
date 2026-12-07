@@ -2,6 +2,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::control::ControlSettings;
 use crate::geom::{Vec2, clamp_unit, is_convex_quad};
 use crate::mask::Mask;
 use crate::mesh::Mesh;
@@ -148,6 +149,10 @@ pub enum Command {
     /// Give surfaces these looks (recall a scene).
     ApplyLooks {
         looks: Looks,
+    },
+    /// Replace the MIDI and OSC setup.
+    SetControl {
+        control: ControlSettings,
     },
 }
 
@@ -418,6 +423,9 @@ impl Command {
             ApplyLooks { looks } => ApplyLooks {
                 looks: project.apply_looks(&looks),
             },
+            SetControl { control } => SetControl {
+                control: std::mem::replace(&mut project.control, control),
+            },
         })
     }
 
@@ -439,7 +447,8 @@ impl Command {
             | SetScene { .. }
             | MoveScene { .. }
             | SetSceneSettings { .. }
-            | ApplyLooks { .. } => false,
+            | ApplyLooks { .. }
+            | SetControl { .. } => false,
             NewSurface { .. }
             | InsertSurface { .. }
             | RemoveSurface { .. }
@@ -483,6 +492,8 @@ impl Command {
             // Typing a scene's name.
             Command::SetScene { ref scene } => Some((11, scene.id.0, 0)),
             Command::SetSceneSettings { .. } => Some((12, 0, 0)),
+            // Typing a port number.
+            Command::SetControl { .. } => Some((13, 0, 0)),
             _ => None,
         }
     }

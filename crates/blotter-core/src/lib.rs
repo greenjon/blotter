@@ -5,6 +5,7 @@
 //! same commands over the network.
 
 mod command;
+mod control;
 pub mod file;
 mod geom;
 mod mask;
@@ -13,6 +14,7 @@ mod model;
 mod scene;
 
 pub use command::{Command, CommandError, History};
+pub use control::{ControlAction, ControlSettings, DEFAULT_OSC_PORT, MidiBinding, MidiInput};
 pub use geom::{Homography, UNIT_SQUARE, Vec2, is_convex_quad};
 pub use mask::{MAX_FEATHER, Mask, MaskMode};
 pub use mesh::{Interpolation, MAX_POINTS, Mesh};

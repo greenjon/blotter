@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use blotter_core::{Project, SceneId, file};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SessionState {
     /// The project file the autosave belongs to, if it has been saved.
     pub project_path: Option<PathBuf>,
@@ -26,6 +26,26 @@ pub struct SessionState {
     /// The scene recalled last.
     #[serde(default)]
     pub active_scene: Option<SceneId>,
+    /// The master level (blackout is deliberately not kept).
+    #[serde(default = "full")]
+    pub master: f32,
+}
+
+fn full() -> f32 {
+    1.0
+}
+
+impl Default for SessionState {
+    fn default() -> Self {
+        Self {
+            project_path: None,
+            dirty: false,
+            output_monitor: None,
+            show_mode: false,
+            active_scene: None,
+            master: 1.0,
+        }
+    }
 }
 
 pub struct Session {
@@ -99,6 +119,7 @@ mod tests {
             output_monitor: Some("HDMI-1".into()),
             show_mode: true,
             active_scene: Some(SceneId(2)),
+            master: 0.5,
         };
         session.save(&project, &state).unwrap();
         assert_eq!(session.resume(), Some((project, state)));

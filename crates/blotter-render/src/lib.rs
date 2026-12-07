@@ -282,6 +282,26 @@ impl Renderer {
         }
     }
 
+    /// Darkens what [`Self::draw`] drew to `level` (1 leaves it, 0 is black):
+    /// the master level and blackout.
+    pub fn draw_level(&self, gl: &glow::Context, viewport: Viewport, view: View, level: f32) {
+        if level >= 1.0 {
+            return;
+        }
+        let Some((x, y, width, height)) = view.canvas(viewport) else {
+            return;
+        };
+        let canvas = Viewport {
+            x,
+            y,
+            width,
+            height,
+        };
+        let alpha = 1.0 - level.clamp(0.0, 1.0);
+        // SAFETY: GL calls on a current context using objects owned by `self`.
+        unsafe { self.overlay.fill(gl, canvas, [0.0, 0.0, 0.0, alpha]) };
+    }
+
     /// Frees the memory used for crossfades, when none is running.
     pub fn release_fade_buffers(&mut self, gl: &glow::Context) {
         // SAFETY: deletes objects this renderer created, on a current context.

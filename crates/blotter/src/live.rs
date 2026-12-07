@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 
 use blotter_core::{Project, SceneId};
 
+/// How long the blackout takes to fade in or out.
+const BLACKOUT_FADE: Duration = Duration::from_millis(400);
+
 /// How long a fade waits for sources that are new in the scene (a video
 /// starting) to deliver a picture, before fading anyway.
 const SOURCE_WAIT: Duration = Duration::from_millis(1500);
@@ -46,6 +49,12 @@ pub struct Live {
     /// The cycle was on at the last tick: turning it on starts its timer.
     cycling: bool,
     rng: u64,
+    /// Overall brightness of the output, 0..1.
+    pub master: f32,
+    pub blackout: bool,
+    /// 1 without blackout, 0 with, in between while it fades.
+    blackout_gain: f32,
+    last_tick: Option<Instant>,
 }
 
 impl Live {
@@ -59,6 +68,10 @@ impl Live {
             last_change: Instant::now(),
             cycling: false,
             rng: seed | 1,
+            master: 1.0,
+            blackout: false,
+            blackout_gain: 1.0,
+            last_tick: None,
         }
     }
 
@@ -126,6 +139,17 @@ impl Live {
     /// project shows has a picture (or has failed). Returns true if the
     /// project's looks changed.
     pub fn tick(&mut self, project: &mut Project, now: Instant, ready: bool) -> bool {
+        let dt = self
+            .last_tick
+            .map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32());
+        self.last_tick = Some(now);
+        let target = if self.blackout { 0.0 } else { 1.0 };
+        let step = dt / BLACKOUT_FADE.as_secs_f32();
+        self.blackout_gain = if self.blackout_gain < target {
+            (self.blackout_gain + step).min(target)
+        } else {
+            (self.blackout_gain - step).max(target)
+        };
         if let Some(f) = &mut self.fade {
             if f.started.is_none() && (ready || now - f.requested >= SOURCE_WAIT) {
                 f.started = Some(now);
@@ -161,10 +185,15 @@ impl Live {
     /// When the event loop should wake for the live state: now while a fade
     /// runs, otherwise at the next cycle change.
     pub fn wake_at(&self, project: &Project, now: Instant) -> Option<Instant> {
-        if self.fade.is_some() {
+        if self.fade.is_some() || self.blackout_gain != if self.blackout { 0.0 } else { 1.0 } {
             return Some(now);
         }
         self.cycle_due(project)
+    }
+
+    /// How bright the output is: master level and blackout together.
+    pub fn level(&self) -> f32 {
+        (self.master * self.blackout_gain).clamp(0.0, 1.0)
     }
 
     fn next_in_cycle(&mut self, project: &Project) -> Option<SceneId> {

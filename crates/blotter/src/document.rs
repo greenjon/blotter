@@ -182,6 +182,7 @@ impl Running {
                 .and_then(|m| m.name()),
             show_mode: self.show_mode,
             active_scene: self.live.active_scene,
+            master: self.live.master,
         };
         match session.save(&self.project, &state) {
             Ok(()) => {

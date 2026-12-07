@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::control::ControlSettings;
 use crate::geom::{Homography, UNIT_SQUARE, Vec2, clamp_unit, constrain_quad_corner};
 use crate::mask::Mask;
 use crate::mesh::Mesh;
@@ -248,6 +249,9 @@ pub struct Project {
     pub scene_settings: SceneSettings,
     #[serde(default)]
     pub(crate) next_scene_id: u32,
+    /// MIDI and OSC setup.
+    #[serde(default)]
+    pub control: ControlSettings,
 }
 
 impl Project {

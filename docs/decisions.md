@@ -275,6 +275,24 @@ blotter         the binary: windows, event loop, mode selection
 - Keys 1 to 9 recall the first nine scenes, Page Down and Page Up step
   through them. `--scene` starts in a scene, by number or name.
 
+### Live control
+
+- Master level and blackout darken the finished picture (a black
+  overlay), so they work the same whatever is on the surfaces. Blackout
+  fades over 0.4 s. The master level is session state and survives a
+  restart; blackout deliberately does not.
+- MIDI uses `midir` (ALSA on Linux, CoreMIDI, WinMM): every input is
+  opened, and controllers plugged in later are found within 2 s. Bindings
+  are learned: choose an action, press Learn, move a control. Keys and pads
+  fire on press; CC buttons fire when they cross half-way up; faders and
+  knobs (master, surface opacity) follow the value. Bindings live in the
+  project, with the show they control. MIDI is a cargo feature (`midi`,
+  on by default) because ALSA needs its development package on Linux.
+- OSC (`rosc`) listens on UDP on every interface, off by default since it
+  lets anyone on the network control the show. Its address space is in the
+  README. Fader moves from MIDI or OSC merge into one undo step, like a
+  drag. Nothing is sent back yet (no feedback to control surfaces).
+
 ## Video input
 
 ### PipeWire (implemented)

@@ -21,8 +21,11 @@ cargo run -p blotter
 On Linux you also need the PipeWire and GStreamer development headers and
 libclang:
 
-- Fedora: `sudo dnf install pipewire-devel gstreamer1-devel gstreamer1-plugins-base-devel clang-devel`
-- Debian/Ubuntu: `sudo apt install libpipewire-0.3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libclang-dev`
+- Fedora: `sudo dnf install pipewire-devel gstreamer1-devel gstreamer1-plugins-base-devel alsa-lib-devel clang-devel`
+- Debian/Ubuntu: `sudo apt install libpipewire-0.3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libasound2-dev libclang-dev`
+
+(ALSA is for MIDI controllers; `--no-default-features --features video`
+builds without it.)
 
 On macOS, `brew install gstreamer pkgconf`. GStreamer plays video files;
 which formats work depends on its installed plugins (for H.264 and HEVC,
@@ -50,6 +53,26 @@ Useful options: `--project show.blotter` opens a project, `--pipewire NODE` puts
 PipeWire source on the first surface, `--output N` opens the fullscreen output
 on monitor N, and `--gles` forces OpenGL ES 3.0. `--help` lists them all,
 including the smoke-test options CI uses. In the output window, Esc closes it.
+
+## Show control
+
+In the editor (outside text fields): 1 to 9 recall the first nine scenes,
+Page Down / Page Up step through them, and B toggles the blackout. MIDI
+controllers are bound with "Learn" under Remote control.
+
+OSC is off until "OSC on UDP port" is ticked (port 9000 by default).
+Numbers count from 1 (surfaces as listed in the editor, top first) and
+names match case-insensitively.
+
+| Address | Arguments | |
+|---|---|---|
+| `/blotter/scene` | number or name, optional fade seconds | change scene |
+| `/blotter/scene/next`, `/blotter/scene/previous` | | step through the scenes |
+| `/blotter/master` | 0..1 | master level |
+| `/blotter/blackout` | 1 or 0; none toggles | blackout |
+| `/blotter/fade` | seconds | fade time for scene changes |
+| `/blotter/surface/<number or name>/opacity` | 0..1 | |
+| `/blotter/surface/<number or name>/visible` | 1 or 0 | |
 
 ## Layout
 

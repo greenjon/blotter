@@ -2,8 +2,9 @@
 //! it never changes the project or touches GL state itself.
 
 use blotter_core::{
-    BlendMode, ColorAdjust, Command, Homography, Interpolation, MAX_FEATHER, MAX_POINTS, Mask,
-    MaskMode, Mesh, Project, SceneId, SceneSettings, Source, Surface, SurfaceId, UNIT_SQUARE, Vec2,
+    BlendMode, ColorAdjust, Command, ControlAction, DEFAULT_OSC_PORT, Homography, Interpolation,
+    MAX_FEATHER, MAX_POINTS, Mask, MaskMode, Mesh, Project, SceneId, SceneSettings, Source,
+    Surface, SurfaceId, UNIT_SQUARE, Vec2,
 };
 use egui::{Color32, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Sense, Stroke};
 
@@ -36,6 +37,12 @@ pub enum EditorAction {
     RecallScene(SceneId),
     /// Change to the next scene in the list (1) or the previous one (-1).
     StepScene(isize),
+    /// Set the master level, 0..1.
+    SetMaster(f32),
+    SetBlackout(bool),
+    /// Bind the next MIDI control that moves to this action; `None` stops
+    /// waiting.
+    LearnMidi(Option<ControlAction>),
 }
 
 /// The kinds of media file a surface can show.
@@ -82,6 +89,14 @@ pub struct EditorInfo<'a> {
     pub active_scene: Option<SceneId>,
     /// Seconds until the automatic cycle changes scene, while it is on.
     pub next_scene_in: Option<f32>,
+    pub master: f32,
+    pub blackout: bool,
+    /// Whether OSC is listening, or why not.
+    pub osc_status: Option<&'a str>,
+    /// The MIDI inputs being listened to.
+    pub midi_ports: &'a [String],
+    /// The action waiting for a MIDI control to be moved.
+    pub learning: Option<&'a ControlAction>,
 }
 
 /// An action waiting for "discard unsaved changes?" confirmation.
@@ -120,6 +135,8 @@ pub struct Editor {
     /// Show mode, as last reported by the host.
     show_mode: bool,
     confirm_exit_show: bool,
+    /// The action to bind when learning a MIDI control.
+    learn_choice: Option<ControlAction>,
 }
 
 /// Where the host draws the preview: the visible area, and where the whole
@@ -203,7 +220,7 @@ impl Editor {
 
         let mut file_requests = Vec::new();
         shortcuts(ui.ctx(), self.show_mode, &mut actions, &mut file_requests);
-        scene_keys(ui.ctx(), project, &mut actions);
+        scene_keys(ui.ctx(), project, info, &mut actions);
 
         egui::Panel::left("surfaces")
             .resizable(true)
@@ -211,6 +228,8 @@ impl Editor {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     file_bar(ui, info, &mut file_requests);
                     self.show_mode_bar(ui, &mut actions);
+                    ui.separator();
+                    level_controls(ui, info, &mut actions);
                     ui.separator();
                     self.side_panel(ui, project, info, &mut actions);
                 });
@@ -508,7 +527,135 @@ impl Editor {
         ui.separator();
         self.output_controls(ui, info, actions);
         ui.separator();
+        self.remote_controls(ui, project, info, actions);
+        ui.separator();
         ui.small(info.status);
+    }
+
+    /// OSC, and MIDI bindings with learning.
+    fn remote_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        project: &Project,
+        info: &EditorInfo,
+        actions: &mut Vec<EditorAction>,
+    ) {
+        let control = &project.control;
+        egui::CollapsingHeader::new("Remote control")
+            .id_salt("remote")
+            .show(ui, |ui| {
+                let mut c = control.clone();
+                ui.horizontal(|ui| {
+                    let mut on = c.osc_port.is_some();
+                    if ui
+                        .checkbox(&mut on, "OSC on UDP port")
+                        .on_hover_text(
+                            "Listen for OSC from show control apps on every network interface",
+                        )
+                        .changed()
+                    {
+                        c.osc_port = on.then_some(DEFAULT_OSC_PORT);
+                        actions.push(EditorAction::Apply(Command::SetControl {
+                            control: c.clone(),
+                        }));
+                    }
+                    if let Some(mut port) = c.osc_port
+                        && ui
+                            .add(egui::DragValue::new(&mut port).range(1024..=65535))
+                            .changed()
+                    {
+                        c.osc_port = Some(port);
+                        actions.push(EditorAction::Continue(Command::SetControl {
+                            control: c.clone(),
+                        }));
+                    }
+                });
+                if let Some(status) = info.osc_status {
+                    ui.weak(status);
+                }
+                ui.add_space(4.0);
+                if info.midi_ports.is_empty() {
+                    ui.weak("No MIDI inputs found");
+                } else {
+                    ui.weak(format!("MIDI: {}", info.midi_ports.join(", ")));
+                }
+                let mut remove = None;
+                for (i, b) in control.midi.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(b.input.to_string());
+                        ui.label(b.action.label(project));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("×").on_hover_text("Remove").clicked() {
+                                remove = Some(i);
+                            }
+                        });
+                    });
+                }
+                if let Some(i) = remove {
+                    let mut c = control.clone();
+                    c.midi.remove(i);
+                    actions.push(EditorAction::Apply(Command::SetControl { control: c }));
+                }
+                match info.learning {
+                    Some(action) => {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(
+                                ui.visuals().warn_fg_color,
+                                format!("Move a MIDI control for {}…", action.label(project)),
+                            );
+                            if ui.button("Cancel").clicked() {
+                                actions.push(EditorAction::LearnMidi(None));
+                            }
+                        });
+                    }
+                    None => self.learn_row(ui, project, actions),
+                }
+            });
+    }
+
+    /// Choose an action, then "Learn" binds the next MIDI control moved.
+    fn learn_row(&mut self, ui: &mut egui::Ui, project: &Project, actions: &mut Vec<EditorAction>) {
+        let mut choices = vec![
+            ControlAction::NextScene,
+            ControlAction::PreviousScene,
+            ControlAction::Blackout,
+            ControlAction::Master,
+        ];
+        choices.extend(
+            project
+                .scenes
+                .iter()
+                .map(|s| ControlAction::RecallScene(s.id)),
+        );
+        choices.extend(
+            project
+                .surfaces
+                .iter()
+                .map(|s| ControlAction::Opacity(s.id)),
+        );
+        let choice = match &self.learn_choice {
+            Some(c) if choices.contains(c) => c.clone(),
+            _ => ControlAction::NextScene,
+        };
+        ui.horizontal(|ui| {
+            let mut chosen = choice.clone();
+            egui::ComboBox::from_id_salt("learn-action")
+                .selected_text(chosen.label(project))
+                .width(130.0)
+                .show_ui(ui, |ui| {
+                    for c in &choices {
+                        ui.selectable_value(&mut chosen, c.clone(), c.label(project));
+                    }
+                });
+            if ui
+                .button("Learn")
+                .on_hover_text("Bind the next MIDI key, pad, knob or fader you move")
+                .clicked()
+            {
+                actions.push(EditorAction::LearnMidi(Some(chosen.clone())));
+            }
+            self.learn_choice = Some(chosen);
+        });
     }
 
     /// The scene list: click to change scene. Below it, the active scene's
@@ -1628,6 +1775,44 @@ fn color_controls(ui: &mut egui::Ui, s: &Surface, actions: &mut Vec<EditorAction
         });
 }
 
+/// Master level and blackout, for every mode.
+fn level_controls(ui: &mut egui::Ui, info: &EditorInfo, actions: &mut Vec<EditorAction>) {
+    ui.horizontal(|ui| {
+        let mut master = info.master;
+        ui.spacing_mut().slider_width = 90.0;
+        if ui
+            .add(
+                egui::Slider::new(&mut master, 0.0..=1.0)
+                    .text("Master")
+                    .max_decimals(2),
+            )
+            .changed()
+        {
+            actions.push(EditorAction::SetMaster(master));
+        }
+    });
+    let label = if info.blackout {
+        egui::RichText::new("BLACKOUT")
+            .strong()
+            .color(Color32::WHITE)
+    } else {
+        egui::RichText::new("Blackout")
+    };
+    let button = egui::Button::new(label).selected(info.blackout);
+    let button = if info.blackout {
+        button.fill(Color32::from_rgb(120, 20, 20))
+    } else {
+        button
+    };
+    if ui
+        .add(button)
+        .on_hover_text("Fade the output to black and back (B)")
+        .clicked()
+    {
+        actions.push(EditorAction::SetBlackout(!info.blackout));
+    }
+}
+
 /// Fade time, and the automatic cycle.
 fn scene_settings(
     ui: &mut egui::Ui,
@@ -1848,8 +2033,14 @@ fn file_bar(ui: &mut egui::Ui, info: &EditorInfo, requests: &mut Vec<EditorActio
 }
 
 /// Scene keys, outside text fields: 1 to 9 recall the first nine scenes,
-/// Page Down and Page Up change to the next or previous one.
-fn scene_keys(ctx: &egui::Context, project: &Project, actions: &mut Vec<EditorAction>) {
+/// Page Down and Page Up change to the next or previous one, and B toggles
+/// the blackout.
+fn scene_keys(
+    ctx: &egui::Context,
+    project: &Project,
+    info: &EditorInfo,
+    actions: &mut Vec<EditorAction>,
+) {
     if ctx.egui_wants_keyboard_input() {
         return;
     }
@@ -1887,6 +2078,8 @@ fn scene_keys(ctx: &egui::Context, project: &Project, actions: &mut Vec<EditorAc
                 actions.push(EditorAction::StepScene(1));
             } else if *key == Key::PageUp {
                 actions.push(EditorAction::StepScene(-1));
+            } else if *key == Key::B && !modifiers.shift {
+                actions.push(EditorAction::SetBlackout(!info.blackout));
             }
         }
     });
