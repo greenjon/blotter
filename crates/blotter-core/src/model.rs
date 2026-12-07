@@ -15,6 +15,9 @@ pub struct SurfaceId(pub u32);
 pub enum Source {
     /// Built-in calibration pattern.
     TestPattern,
+    /// Alignment grid: thin white lines on black (8×8 cells, a border, and a
+    /// circle), the same pixel width at any size.
+    Grid,
     /// A PipeWire video source (Linux), identified by its `node.name`.
     PipeWire { node: String },
     /// One colour, as sRGB bytes.

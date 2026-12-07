@@ -1090,6 +1090,7 @@ fn source_picker(
     let pipewire = info.pipewire_sources;
     let label = match current {
         Source::TestPattern => "Test pattern".to_owned(),
+        Source::Grid => "Grid".to_owned(),
         Source::Solid { .. } => "Solid colour".to_owned(),
         Source::Image { path } | Source::Video { path } => path.file_name().map_or_else(
             || path.display().to_string(),
@@ -1109,6 +1110,13 @@ fn source_picker(
                 .clicked()
             {
                 chosen = Some(Source::TestPattern);
+            }
+            if ui
+                .selectable_label(*current == Source::Grid, "Grid")
+                .on_hover_text("Alignment grid with lines of constant width")
+                .clicked()
+            {
+                chosen = Some(Source::Grid);
             }
             let solid = matches!(current, Source::Solid { .. });
             if ui.selectable_label(solid, "Solid colour").clicked() && !solid {

@@ -31,14 +31,32 @@ uniform float u_opaque; // 1.0: fourth byte is padding, not alpha
 uniform float u_multiply; // 1.0: multiply blend (see Renderer::set_blend)
 uniform vec4 u_solid;     // used instead of the texture when u_use_solid is 1.0
 uniform float u_use_solid;
+uniform float u_grid;     // 1.0: draw the alignment grid instead of the texture
 uniform vec4 u_adjust;    // brightness, contrast, saturation, gamma (see ColorAdjust)
 uniform vec3 u_tint;
 out vec4 o_color;
 
+// Coverage of the alignment grid at `st`: 8x8 cells, a border and a circle,
+// with lines about 1.5 output pixels wide whatever the surface's size.
+float grid(vec2 st) {
+    vec2 g = st * 8.0;
+    vec2 to_line = abs(fract(g - 0.5) - 0.5) / max(fwidth(g), vec2(1e-6));
+    float lines = 1.0 - clamp(min(to_line.x, to_line.y) - 0.75, 0.0, 1.0);
+    vec2 to_edge = min(st, 1.0 - st) / max(fwidth(st), vec2(1e-6));
+    float border = 1.0 - clamp(min(to_edge.x, to_edge.y) - 1.5, 0.0, 1.0);
+    float r = length(st - 0.5);
+    float circle = 1.0 - clamp(abs(r - 0.375) / max(fwidth(r), 1e-6) - 0.75, 0.0, 1.0);
+    return max(max(lines, border), circle);
+}
+
 void main() {
     // Per pixel, so a perspective input region stays exact.
     vec3 s = u_input * vec3(v_uv, 1.0);
-    vec4 c = mix(texture(u_texture, s.xy / s.z), u_solid, u_use_solid);
+    vec2 st = s.xy / s.z;
+    vec4 c = mix(texture(u_texture, st), u_solid, u_use_solid);
+    if (u_grid > 0.5) {
+        c = vec4(vec3(grid(st)), 1.0);
+    }
     c.rgb = mix(c.rgb, c.bgr, u_bgr);
     c.a = mix(c.a, 1.0, u_opaque);
 

@@ -49,7 +49,7 @@ pub struct FrameRef<'a> {
 /// built-in sources.
 pub fn source_key(source: &Source) -> Option<String> {
     match source {
-        Source::TestPattern | Source::Solid { .. } => None,
+        Source::TestPattern | Source::Grid | Source::Solid { .. } => None,
         Source::PipeWire { node } => Some(format!("pipewire:{node}")),
         Source::Image { path } => Some(format!("image:{}", path.display())),
         Source::Video { path } => Some(format!("video:{}", path.display())),
@@ -85,6 +85,7 @@ pub struct Renderer {
     u_solid: Option<glow::UniformLocation>,
     u_use_solid: Option<glow::UniformLocation>,
     u_adjust: Option<glow::UniformLocation>,
+    u_grid: Option<glow::UniformLocation>,
     u_tint: Option<glow::UniformLocation>,
 }
 
@@ -112,6 +113,7 @@ impl Renderer {
                 u_solid: gl.get_uniform_location(program, "u_solid"),
                 u_use_solid: gl.get_uniform_location(program, "u_use_solid"),
                 u_adjust: gl.get_uniform_location(program, "u_adjust"),
+                u_grid: gl.get_uniform_location(program, "u_grid"),
                 u_tint: gl.get_uniform_location(program, "u_tint"),
                 program,
                 meshes: HashMap::new(),
@@ -254,7 +256,7 @@ impl Renderer {
     pub fn source_size(&self, source: &Source) -> Option<(u32, u32)> {
         match source {
             Source::TestPattern => Some((test_pattern::SIZE as u32, test_pattern::SIZE as u32)),
-            Source::Solid { .. } => None,
+            Source::Solid { .. } | Source::Grid => None,
             _ => {
                 let key = source_key(source)?;
                 self.sources.get(&key).map(|s| (s.width, s.height))
@@ -306,6 +308,8 @@ impl Renderer {
                 self.u_use_solid.as_ref(),
                 f32::from(u8::from(solid.is_some())),
             );
+            let grid = f32::from(u8::from(*source == Source::Grid));
+            gl.uniform_1_f32(self.u_grid.as_ref(), grid);
             gl.active_texture(glow::TEXTURE1);
             gl.bind_texture(glow::TEXTURE_2D, Some(q.mask));
             gl.active_texture(glow::TEXTURE0);
