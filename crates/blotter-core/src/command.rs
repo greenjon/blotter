@@ -6,6 +6,7 @@ use crate::geom::{Vec2, clamp_unit, is_convex_quad};
 use crate::mask::Mask;
 use crate::mesh::Mesh;
 use crate::model::{BlendMode, ColorAdjust, Project, Source, Surface, SurfaceId};
+use crate::scene::{Looks, Scene, SceneId, SceneSettings};
 
 /// A change to a [`Project`]. Every edit goes through a command, so every edit
 /// can be undone, logged, or sent to a remote render node.
@@ -119,6 +120,35 @@ pub enum Command {
         id: SurfaceId,
         name: String,
     },
+    /// Save every surface's current look as a new scene with a fresh id, at
+    /// `index` (clamped).
+    CaptureScene {
+        name: String,
+        index: usize,
+    },
+    /// Insert a scene at `index` (clamped). Used by undo/redo.
+    AddScene {
+        scene: Scene,
+        index: usize,
+    },
+    RemoveScene {
+        id: SceneId,
+    },
+    /// Replace a scene (rename, recapture, include in the cycle or not).
+    SetScene {
+        scene: Scene,
+    },
+    MoveScene {
+        id: SceneId,
+        index: usize,
+    },
+    SetSceneSettings {
+        settings: SceneSettings,
+    },
+    /// Give surfaces these looks (recall a scene).
+    ApplyLooks {
+        looks: Looks,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,6 +160,8 @@ pub enum CommandError {
     NotAMovablePoint(usize),
     NoSuchMask(usize),
     NoSuchMaskPoint(usize),
+    NoSuchScene(SceneId),
+    DuplicateScene(SceneId),
     /// The corner move would fold the surface (corners no longer convex).
     WouldFold,
 }
@@ -143,6 +175,8 @@ impl fmt::Display for CommandError {
             Self::NotAMovablePoint(i) => write!(f, "mesh point {i} does not exist or is a corner"),
             Self::NoSuchMask(i) => write!(f, "no mask {i}"),
             Self::NoSuchMaskPoint(i) => write!(f, "no mask point {i}"),
+            Self::NoSuchScene(id) => write!(f, "no scene with id {}", id.0),
+            Self::DuplicateScene(id) => write!(f, "a scene with id {} already exists", id.0),
             Self::WouldFold => write!(f, "that corner position would fold the surface"),
         }
     }
@@ -337,6 +371,53 @@ impl Command {
                 let old = std::mem::replace(&mut s.name, name);
                 Rename { id, name: old }
             }
+            CaptureScene { name, index } => {
+                let id = project.allocate_scene_id();
+                let scene = Scene::capture(id, name, project);
+                let index = index.min(project.scenes.len());
+                project.scenes.insert(index, scene);
+                RemoveScene { id }
+            }
+            AddScene { scene, index } => {
+                if project.scene(scene.id).is_some() {
+                    return Err(CommandError::DuplicateScene(scene.id));
+                }
+                let id = scene.id;
+                project.reserve_scene_id(id);
+                let index = index.min(project.scenes.len());
+                project.scenes.insert(index, scene);
+                RemoveScene { id }
+            }
+            RemoveScene { id } => {
+                let index = project
+                    .scene_index(id)
+                    .ok_or(CommandError::NoSuchScene(id))?;
+                let scene = project.scenes.remove(index);
+                AddScene { scene, index }
+            }
+            SetScene { scene } => {
+                let index = project
+                    .scene_index(scene.id)
+                    .ok_or(CommandError::NoSuchScene(scene.id))?;
+                let old = std::mem::replace(&mut project.scenes[index], scene);
+                SetScene { scene: old }
+            }
+            MoveScene { id, index } => {
+                let old = project
+                    .scene_index(id)
+                    .ok_or(CommandError::NoSuchScene(id))?;
+                let scene = project.scenes.remove(old);
+                let index = index.min(project.scenes.len());
+                project.scenes.insert(index, scene);
+                MoveScene { id, index: old }
+            }
+            SetSceneSettings { settings } => {
+                let old = std::mem::replace(&mut project.scene_settings, settings.clamped());
+                SetSceneSettings { settings: old }
+            }
+            ApplyLooks { looks } => ApplyLooks {
+                looks: project.apply_looks(&looks),
+            },
         })
     }
 
@@ -351,7 +432,14 @@ impl Command {
             | SetSolo { .. }
             | SetOpacity { .. }
             | SetVisible { .. }
-            | SetSource { .. } => false,
+            | SetSource { .. }
+            | CaptureScene { .. }
+            | AddScene { .. }
+            | RemoveScene { .. }
+            | SetScene { .. }
+            | MoveScene { .. }
+            | SetSceneSettings { .. }
+            | ApplyLooks { .. } => false,
             NewSurface { .. }
             | InsertSurface { .. }
             | RemoveSurface { .. }
@@ -373,25 +461,28 @@ impl Command {
 
     /// Commands with the same key replace each other's effect, so a run of
     /// them can share one undo step.
-    fn merge_key(&self) -> Option<(u8, SurfaceId, usize)> {
+    fn merge_key(&self) -> Option<(u8, u32, usize)> {
         match *self {
-            Command::SetCorner { id, corner, .. } => Some((0, id, corner)),
-            Command::SetOpacity { id, .. } => Some((1, id, 0)),
-            Command::SetInputCorner { id, corner, .. } => Some((6, id, corner)),
-            Command::SetInput { id, .. } => Some((7, id, 0)),
-            Command::SetColor { id, .. } => Some((9, id, 0)),
-            Command::SetCorners { id, .. } => Some((10, id, 0)),
+            Command::SetCorner { id, corner, .. } => Some((0, id.0, corner)),
+            Command::SetOpacity { id, .. } => Some((1, id.0, 0)),
+            Command::SetInputCorner { id, corner, .. } => Some((6, id.0, corner)),
+            Command::SetInput { id, .. } => Some((7, id.0, 0)),
+            Command::SetColor { id, .. } => Some((9, id.0, 0)),
+            Command::SetCorners { id, .. } => Some((10, id.0, 0)),
             // Dragging through colours in a picker is one step.
             Command::SetSource {
                 id,
                 source: Source::Solid { .. },
-            } => Some((8, id, 0)),
-            Command::SetMeshPoint { id, index, .. } => Some((2, id, index)),
-            Command::SetMesh { id, .. } => Some((3, id, 0)),
-            Command::SetMask { id, index, .. } => Some((4, id, index)),
+            } => Some((8, id.0, 0)),
+            Command::SetMeshPoint { id, index, .. } => Some((2, id.0, index)),
+            Command::SetMesh { id, .. } => Some((3, id.0, 0)),
+            Command::SetMask { id, index, .. } => Some((4, id.0, index)),
             Command::SetMaskPoint {
                 id, mask, point, ..
-            } => Some((5, id, (mask << 16) | point)),
+            } => Some((5, id.0, (mask << 16) | point)),
+            // Typing a scene's name.
+            Command::SetScene { ref scene } => Some((11, scene.id.0, 0)),
+            Command::SetSceneSettings { .. } => Some((12, 0, 0)),
             _ => None,
         }
     }
@@ -849,5 +940,52 @@ mod tests {
         assert_eq!((c.brightness, c.gamma), (1.0, 1.0));
         assert!(h.undo(&mut p));
         assert!(p.surfaces[0].color.is_identity());
+    }
+
+    #[test]
+    fn scenes_undo() {
+        let mut p = Project::with_default_surface();
+        let mut h = History::default();
+        let id = first_id(&p);
+        h.apply(
+            &mut p,
+            Command::CaptureScene {
+                name: "A".into(),
+                index: 9,
+            },
+        )
+        .unwrap();
+        let scene = p.scenes[0].clone();
+        h.apply(&mut p, Command::SetOpacity { id, opacity: 0.5 })
+            .unwrap();
+        h.apply(
+            &mut p,
+            Command::ApplyLooks {
+                looks: scene.looks.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(p.surfaces[0].opacity, 1.0);
+        h.apply(&mut p, Command::RemoveScene { id: scene.id })
+            .unwrap();
+        assert!(p.scenes.is_empty());
+        h.undo(&mut p);
+        h.undo(&mut p);
+        assert_eq!(p.scenes, std::slice::from_ref(&scene));
+        assert_eq!(p.surfaces[0].opacity, 0.5);
+        while h.undo(&mut p) {}
+        assert!(p.scenes.is_empty());
+        while h.redo(&mut p) {}
+        assert!(p.scenes.is_empty());
+        // A new scene never reuses an id.
+        h.apply(
+            &mut p,
+            Command::CaptureScene {
+                name: "B".into(),
+                index: 9,
+            },
+        )
+        .unwrap();
+        assert_ne!(p.scenes[0].id, scene.id);
     }
 }

@@ -3,6 +3,7 @@
 mod args;
 mod document;
 mod gl_window;
+mod live;
 mod session;
 
 use std::collections::BTreeSet;
@@ -10,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use blotter_core::{History, Project, Source, SurfaceId, file, file_candidates};
+use blotter_core::{History, Project, SceneId, Source, Surface, SurfaceId, file, file_candidates};
 use blotter_input::{InputKey, Inputs, WantedFiles};
 use blotter_render::{FrameRef, Outline, Renderer, View, Viewport, source_key};
 use blotter_ui::{Editor, EditorAction, EditorInfo, SourceChoice};
@@ -25,6 +26,7 @@ use winit::window::{Fullscreen, Window, WindowId};
 
 use crate::args::Args;
 use crate::gl_window::{Gl, GlWindow};
+use crate::live::Live;
 use crate::session::Session;
 
 /// How long a smoke test may wait for its first video frame.
@@ -172,6 +174,8 @@ struct Running {
     resume_monitor: Option<String>,
     /// The mapping can't be edited; see [`Command::changes_mapping`].
     show_mode: bool,
+    /// Scene changes and the automatic cycle.
+    live: Live,
 }
 
 impl App {
@@ -223,6 +227,7 @@ impl App {
             _ => None,
         };
         let mut show_mode = self.args.show;
+        let mut active_scene = None;
         let (mut project, project_path, dirty, resume_monitor, autosaved) =
             match (&self.args.project, resumed) {
                 (Some(path), _) => {
@@ -233,6 +238,7 @@ impl App {
                 (None, Some((p, state))) => {
                     log::info!("resuming the last session");
                     show_mode |= state.show_mode;
+                    active_scene = state.active_scene;
                     (
                         p,
                         state.project_path,
@@ -246,6 +252,16 @@ impl App {
             };
         if show_mode {
             log::info!("show mode");
+        }
+        if let Some(wanted) = &self.args.scene {
+            let id = find_scene(&project, wanted)
+                .ok_or_else(|| format!("no scene {wanted} in the project"))?;
+            let looks = project
+                .scene(id)
+                .map(|s| s.looks.clone())
+                .unwrap_or_default();
+            project.apply_looks(&looks);
+            active_scene = Some(id);
         }
         if let Some(node) = &self.args.pipewire
             && let Some(first) = project.surfaces.first_mut()
@@ -289,6 +305,7 @@ impl App {
             title: String::new(),
             resume_monitor,
             show_mode,
+            live: Live::new(active_scene),
         })
     }
 
@@ -425,13 +442,15 @@ impl ApplicationHandler<UserEvent> for App {
         if r.autosave_due().is_some_and(|t| t <= now) {
             r.autosave();
         }
-        if r.next_repaint.is_some_and(|t| t <= now) {
+        let live_due = r.live.wake_at(&r.project, now);
+        if r.next_repaint.is_some_and(|t| t <= now) || live_due.is_some_and(|t| t <= now) {
             r.next_repaint = None;
             r.editor_window.window.request_redraw();
         }
-        let wake_at = [r.next_repaint, r.autosave_due()]
+        let wake_at = [r.next_repaint, r.autosave_due(), live_due]
             .into_iter()
             .flatten()
+            .filter(|&t| t > now)
             .min();
         event_loop.set_control_flow(match wake_at {
             Some(t) => ControlFlow::WaitUntil(t),
@@ -499,12 +518,29 @@ impl Running {
         }
     }
 
+    /// Every surface being drawn: the project's, and during a fade the
+    /// ones it fades from.
+    fn shown_surfaces(&self) -> impl Iterator<Item = &Surface> {
+        let from = self.live.fade.iter().flat_map(|f| f.from.surfaces.iter());
+        self.project.surfaces.iter().chain(from)
+    }
+
+    /// Recalls a scene (from the editor, a shortcut or remote control).
+    fn recall_scene(&mut self, id: SceneId, fade: Option<f32>) {
+        if self
+            .live
+            .recall(&mut self.project, id, fade, Instant::now())
+        {
+            self.mark_changed();
+            // The session remembers the active scene.
+            self.autosaved_rev = None;
+        }
+    }
+
     /// Uploads new video frames and starts or stops streams to match the project.
     fn update_inputs(&mut self) {
         let wanted: BTreeSet<String> = self
-            .project
-            .surfaces
-            .iter()
+            .shown_surfaces()
             .filter_map(|s| match &s.source {
                 Source::PipeWire { node } => Some(node.clone()),
                 _ => None,
@@ -517,7 +553,7 @@ impl Running {
 
         let project_dir = self.project_path.as_deref().and_then(Path::parent);
         let (mut images, mut videos) = (WantedFiles::new(), WantedFiles::new());
-        for s in &self.project.surfaces {
+        for s in self.shown_surfaces() {
             let (wanted, path) = match &s.source {
                 Source::Image { path } => (&mut images, path),
                 Source::Video { path } => (&mut videos, path),
@@ -535,9 +571,7 @@ impl Running {
         }
 
         let keys: BTreeSet<String> = self
-            .project
-            .surfaces
-            .iter()
+            .shown_surfaces()
             .filter_map(|s| source_key(&s.source))
             .collect();
         self.renderer.retain_sources(&self.glow, &keys);
@@ -572,6 +606,11 @@ impl Running {
             return None;
         }
         self.update_inputs();
+        let ready = self.files_ready();
+        if self.live.tick(&mut self.project, Instant::now(), ready) {
+            self.mark_changed();
+            self.autosaved_rev = None;
+        }
         self.monitors = event_loop.available_monitors().collect();
 
         let (actions, preview) = self.run_editor_ui();
@@ -587,6 +626,17 @@ impl Running {
                     self.set_show_mode(on);
                     Ok(())
                 }
+                EditorAction::RecallScene(id) => {
+                    self.recall_scene(id, None);
+                    Ok(())
+                }
+                EditorAction::StepScene(step) => {
+                    if self.live.step(&mut self.project, step, Instant::now()) {
+                        self.mark_changed();
+                        self.autosaved_rev = None;
+                    }
+                    Ok(())
+                }
                 file_action => {
                     self.file_action(file_action);
                     Ok(())
@@ -600,6 +650,9 @@ impl Running {
         self.update_title();
         let smoke = self.draw_editor(args, preview);
         self.draw_output(args, smoke.is_some());
+        if self.live.fade.is_none() {
+            self.renderer.release_fade_buffers(&self.glow);
+        }
 
         if had_actions {
             self.editor_window.window.request_redraw();
@@ -646,6 +699,11 @@ impl Running {
                 (w > 0 && h > 0).then_some([w as f32, h as f32])
             },
             show_mode: self.show_mode,
+            active_scene: self.live.active_scene,
+            next_scene_in: self
+                .live
+                .cycle_due(&self.project)
+                .map(|t| t.saturating_duration_since(Instant::now()).as_secs_f32()),
         };
         let nothing = blotter_ui::Preview {
             clip: egui::Rect::NOTHING,
@@ -654,6 +712,10 @@ impl Running {
         let mut result = (Vec::new(), nothing);
         self.egui.run(&self.editor_window.window, |ui| {
             result = self.editor.show(ui, &self.project, &info);
+            if info.next_scene_in.is_some() {
+                // Keep the countdown to the next scene ticking.
+                ui.ctx().request_repaint_after(Duration::from_secs(1));
+            }
         });
         result
     }
@@ -698,9 +760,14 @@ impl Running {
             Some(source) => self
                 .renderer
                 .draw_source(&self.glow, &source, viewport, view),
-            None => self
-                .renderer
-                .draw(&self.glow, &self.project, viewport, view),
+            None => draw_project(
+                &mut self.renderer,
+                &self.glow,
+                &self.live,
+                &self.project,
+                viewport,
+                view,
+            ),
         }
         self.frames_drawn += 1;
 
@@ -731,8 +798,14 @@ impl Running {
             width: size.width as i32,
             height: size.height as i32,
         };
-        self.renderer
-            .draw(&self.glow, &self.project, viewport, View::FULL);
+        draw_project(
+            &mut self.renderer,
+            &self.glow,
+            &self.live,
+            &self.project,
+            viewport,
+            View::FULL,
+        );
         if self.editor.projector_outlines() {
             let outlines = outlines(&self.project, self.editor.selected(), size);
             self.renderer.draw_outlines(&self.glow, &outlines, viewport);
@@ -801,6 +874,33 @@ impl Running {
         }
         deferred
     }
+}
+
+/// Draws the project, crossfading while a scene change runs.
+fn draw_project(
+    renderer: &mut Renderer,
+    gl: &glow::Context,
+    live: &Live,
+    project: &Project,
+    viewport: Viewport,
+    view: View,
+) {
+    match live.fading(Instant::now()) {
+        Some((from, t)) => renderer.draw_fade(gl, from, project, t, viewport, view),
+        None => renderer.draw(gl, project, viewport, view),
+    }
+}
+
+/// A scene by its number in the list (1 = first) or its name.
+fn find_scene(project: &Project, wanted: &str) -> Option<SceneId> {
+    if let Ok(n) = wanted.parse::<usize>() {
+        return project.scenes.get(n.checked_sub(1)?).map(|s| s.id);
+    }
+    project
+        .scenes
+        .iter()
+        .find(|s| s.name.eq_ignore_ascii_case(wanted))
+        .map(|s| s.id)
 }
 
 /// Surface outlines for lining up on the projector: white, with the selected

@@ -1,0 +1,141 @@
+{
+ "blotter_project": 1,
+ "project": {
+  "surfaces": [
+   {
+    "id": 0,
+    "name": "Back",
+    "source": {
+     "Solid": {
+      "color": [
+       30,
+       60,
+       230
+      ]
+     }
+    },
+    "corners": [
+     {
+      "x": 0.1,
+      "y": 0.1
+     },
+     {
+      "x": 0.9,
+      "y": 0.1
+     },
+     {
+      "x": 0.9,
+      "y": 0.9
+     },
+     {
+      "x": 0.1,
+      "y": 0.9
+     }
+    ],
+    "opacity": 1.0,
+    "visible": true
+   },
+   {
+    "id": 1,
+    "name": "Front",
+    "source": "Grid",
+    "corners": [
+     {
+      "x": 0.3,
+      "y": 0.3
+     },
+     {
+      "x": 0.7,
+      "y": 0.3
+     },
+     {
+      "x": 0.7,
+      "y": 0.7
+     },
+     {
+      "x": 0.3,
+      "y": 0.7
+     }
+    ],
+    "opacity": 1.0,
+    "visible": true,
+    "blend": "Add"
+   }
+  ],
+  "next_id": 2,
+  "scenes": [
+   {
+    "id": 0,
+    "name": "Red",
+    "looks": {
+     "0": {
+      "source": {
+       "Solid": {
+        "color": [
+         220,
+         30,
+         30
+        ]
+       }
+      },
+      "visible": true,
+      "opacity": 1.0
+     },
+     "1": {
+      "source": "Grid",
+      "visible": false,
+      "opacity": 1.0
+     }
+    }
+   },
+   {
+    "id": 1,
+    "name": "Blue",
+    "looks": {
+     "0": {
+      "source": {
+       "Solid": {
+        "color": [
+         30,
+         60,
+         230
+        ]
+       }
+      },
+      "visible": true,
+      "opacity": 1.0
+     },
+     "1": {
+      "source": "Grid",
+      "visible": true,
+      "opacity": 1.0
+     }
+    }
+   },
+   {
+    "id": 2,
+    "name": "Pattern",
+    "looks": {
+     "0": {
+      "source": "TestPattern",
+      "visible": true,
+      "opacity": 1.0
+     },
+     "1": {
+      "source": "Grid",
+      "visible": true,
+      "opacity": 0.5
+     }
+    },
+    "in_cycle": false
+   }
+  ],
+  "scene_settings": {
+   "fade": 2.0,
+   "cycle": false,
+   "hold": 20.0,
+   "shuffle": false
+  },
+  "next_scene_id": 3
+ }
+}

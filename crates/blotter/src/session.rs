@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use blotter_core::{Project, file};
+use blotter_core::{Project, SceneId, file};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -23,6 +23,9 @@ pub struct SessionState {
     /// Show mode was on.
     #[serde(default)]
     pub show_mode: bool,
+    /// The scene recalled last.
+    #[serde(default)]
+    pub active_scene: Option<SceneId>,
 }
 
 pub struct Session {
@@ -95,6 +98,7 @@ mod tests {
             dirty: true,
             output_monitor: Some("HDMI-1".into()),
             show_mode: true,
+            active_scene: Some(SceneId(2)),
         };
         session.save(&project, &state).unwrap();
         assert_eq!(session.resume(), Some((project, state)));

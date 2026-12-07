@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::geom::{Homography, UNIT_SQUARE, Vec2, clamp_unit, constrain_quad_corner};
 use crate::mask::Mask;
 use crate::mesh::Mesh;
+use crate::scene::{Scene, SceneSettings};
 
 /// Stable identifier for a surface within a project.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -241,6 +242,12 @@ fn full_input() -> [Vec2; 4] {
 pub struct Project {
     pub surfaces: Vec<Surface>,
     next_id: u32,
+    #[serde(default)]
+    pub scenes: Vec<Scene>,
+    #[serde(default)]
+    pub scene_settings: SceneSettings,
+    #[serde(default)]
+    pub(crate) next_scene_id: u32,
 }
 
 impl Project {

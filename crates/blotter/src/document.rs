@@ -181,6 +181,7 @@ impl Running {
                 .and_then(|o| self.monitors.get(o.monitor))
                 .and_then(|m| m.name()),
             show_mode: self.show_mode,
+            active_scene: self.live.active_scene,
         };
         match session.save(&self.project, &state) {
             Ok(()) => {

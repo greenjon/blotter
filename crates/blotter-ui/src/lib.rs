@@ -3,7 +3,7 @@
 
 use blotter_core::{
     BlendMode, ColorAdjust, Command, Homography, Interpolation, MAX_FEATHER, MAX_POINTS, Mask,
-    MaskMode, Mesh, Project, Source, Surface, SurfaceId, UNIT_SQUARE, Vec2,
+    MaskMode, Mesh, Project, SceneId, SceneSettings, Source, Surface, SurfaceId, UNIT_SQUARE, Vec2,
 };
 use egui::{Color32, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Sense, Stroke};
 
@@ -32,6 +32,10 @@ pub enum EditorAction {
     ChooseFile(SurfaceId, MediaKind),
     /// Enter (`true`) or leave show mode (already confirmed).
     SetShowMode(bool),
+    /// Change to this scene, with the project's fade.
+    RecallScene(SceneId),
+    /// Change to the next scene in the list (1) or the previous one (-1).
+    StepScene(isize),
 }
 
 /// The kinds of media file a surface can show.
@@ -74,6 +78,10 @@ pub struct EditorInfo<'a> {
     pub source_size: &'a dyn Fn(&Source) -> Option<[f32; 2]>,
     /// Show mode: the mapping can't be edited, only how surfaces look.
     pub show_mode: bool,
+    /// The scene recalled last.
+    pub active_scene: Option<SceneId>,
+    /// Seconds until the automatic cycle changes scene, while it is on.
+    pub next_scene_in: Option<f32>,
 }
 
 /// An action waiting for "discard unsaved changes?" confirmation.
@@ -195,14 +203,17 @@ impl Editor {
 
         let mut file_requests = Vec::new();
         shortcuts(ui.ctx(), self.show_mode, &mut actions, &mut file_requests);
+        scene_keys(ui.ctx(), project, &mut actions);
 
         egui::Panel::left("surfaces")
             .resizable(true)
             .show(ui, |ui| {
-                file_bar(ui, info, &mut file_requests);
-                self.show_mode_bar(ui, &mut actions);
-                ui.separator();
-                self.side_panel(ui, project, info, &mut actions);
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    file_bar(ui, info, &mut file_requests);
+                    self.show_mode_bar(ui, &mut actions);
+                    ui.separator();
+                    self.side_panel(ui, project, info, &mut actions);
+                });
             });
 
         for request in file_requests {
@@ -488,16 +499,122 @@ impl Editor {
             self.add_surface_menu(ui, project, actions);
         }
         ui.separator();
+        self.scenes_panel(ui, project, info, actions);
+        ui.separator();
 
         if let Some(s) = self.selected.and_then(|id| project.surface(id)) {
             self.surface_controls(ui, s, info, actions);
         }
         ui.separator();
         self.output_controls(ui, info, actions);
+        ui.separator();
+        ui.small(info.status);
+    }
 
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-            ui.small(info.status);
-        });
+    /// The scene list: click to change scene. Below it, the active scene's
+    /// name and buttons, and fade and cycle settings.
+    fn scenes_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        project: &Project,
+        info: &EditorInfo,
+        actions: &mut Vec<EditorAction>,
+    ) {
+        egui::CollapsingHeader::new(format!("Scenes ({})", project.scenes.len()))
+            .id_salt("scenes")
+            .default_open(true)
+            .show(ui, |ui| {
+                let count = project.scenes.len();
+                for (index, scene) in project.scenes.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let active = info.active_scene == Some(scene.id);
+                        // The active scene, changed since it was recalled.
+                        let modified = active && !project.has_looks(&scene.looks);
+                        let label = format!(
+                            "{} {}{}",
+                            index + 1,
+                            scene.name,
+                            if modified { " *" } else { "" }
+                        );
+                        let r = ui.selectable_label(active, label);
+                        let r = if modified {
+                            r.on_hover_text("Looks changed since this scene was recalled")
+                        } else {
+                            r.on_hover_text("Change to this scene")
+                        };
+                        if r.clicked() {
+                            actions.push(EditorAction::RecallScene(scene.id));
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let mut in_cycle = scene.in_cycle;
+                            if ui
+                                .checkbox(&mut in_cycle, "")
+                                .on_hover_text("Part of the automatic cycle")
+                                .changed()
+                            {
+                                let mut scene = scene.clone();
+                                scene.in_cycle = in_cycle;
+                                actions.push(EditorAction::Apply(Command::SetScene { scene }));
+                            }
+                        });
+                    });
+                }
+                if ui
+                    .button("Save looks as new scene")
+                    .on_hover_text("Every surface's source, visibility, opacity and colour")
+                    .clicked()
+                {
+                    actions.push(EditorAction::Apply(Command::CaptureScene {
+                        name: format!("Scene {}", count + 1),
+                        index: count,
+                    }));
+                }
+                if let Some((index, scene)) = info
+                    .active_scene
+                    .and_then(|id| project.scenes.iter().enumerate().find(|(_, s)| s.id == id))
+                {
+                    ui.horizontal(|ui| {
+                        let mut name = scene.name.clone();
+                        let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(120.0));
+                        if r.changed() {
+                            let mut scene = scene.clone();
+                            scene.name = name;
+                            actions.push(EditorAction::Continue(Command::SetScene { scene }));
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        let update = ui
+                            .button("Update")
+                            .on_hover_text("Replace this scene with the current looks");
+                        if update.clicked() {
+                            let mut scene = scene.clone();
+                            scene.looks = blotter_core::capture_looks(project);
+                            actions.push(EditorAction::Apply(Command::SetScene { scene }));
+                        }
+                        let id = scene.id;
+                        if ui.button("Delete").clicked() {
+                            actions.push(EditorAction::Apply(Command::RemoveScene { id }));
+                        }
+                        let up = ui.add_enabled(
+                            index > 0,
+                            egui::Button::new(egui::RichText::new("▲").monospace()).small(),
+                        );
+                        if up.on_hover_text("Earlier in the list").clicked() {
+                            let index = index - 1;
+                            actions.push(EditorAction::Apply(Command::MoveScene { id, index }));
+                        }
+                        let down = ui.add_enabled(
+                            index + 1 < count,
+                            egui::Button::new(egui::RichText::new("▼").monospace()).small(),
+                        );
+                        if down.on_hover_text("Later in the list").clicked() {
+                            let index = index + 1;
+                            actions.push(EditorAction::Apply(Command::MoveScene { id, index }));
+                        }
+                    });
+                }
+                scene_settings(ui, &project.scene_settings, info, actions);
+            });
     }
 
     fn add_surface_menu(
@@ -1511,6 +1628,73 @@ fn color_controls(ui: &mut egui::Ui, s: &Surface, actions: &mut Vec<EditorAction
         });
 }
 
+/// Fade time, and the automatic cycle.
+fn scene_settings(
+    ui: &mut egui::Ui,
+    current: &SceneSettings,
+    info: &EditorInfo,
+    actions: &mut Vec<EditorAction>,
+) {
+    let mut s = *current;
+    let mut changed = None;
+    ui.spacing_mut().slider_width = 90.0;
+    let r = ui.add(
+        egui::Slider::new(&mut s.fade, SceneSettings::FADE)
+            .text("Fade (s)")
+            .logarithmic(true)
+            .smallest_positive(0.1)
+            .max_decimals(1),
+    );
+    if r.changed() {
+        changed = Some(gesture(&r, Command::SetSceneSettings { settings: s }));
+    }
+    ui.horizontal(|ui| {
+        if ui
+            .checkbox(&mut s.cycle, "Cycle every")
+            .on_hover_text("Change scene automatically, through the ticked scenes")
+            .changed()
+        {
+            changed = Some(EditorAction::Apply(Command::SetSceneSettings {
+                settings: s,
+            }));
+        }
+        let r = ui.add(
+            egui::DragValue::new(&mut s.hold)
+                .range(SceneSettings::HOLD)
+                .speed(1.0)
+                .suffix(" s"),
+        );
+        if r.changed() {
+            changed = Some(gesture(&r, Command::SetSceneSettings { settings: s }));
+        }
+    });
+    if s.cycle {
+        ui.horizontal(|ui| {
+            if ui.checkbox(&mut s.shuffle, "Shuffle").changed() {
+                changed = Some(EditorAction::Apply(Command::SetSceneSettings {
+                    settings: s,
+                }));
+            }
+            if let Some(secs) = info.next_scene_in {
+                ui.weak(format!("next in {}", format_duration(secs)));
+            }
+        });
+    }
+    if let Some(action) = changed {
+        actions.push(action);
+    }
+}
+
+/// Seconds as "42 s" or "3:05".
+fn format_duration(secs: f32) -> String {
+    let secs = secs.max(0.0).ceil() as u32;
+    if secs < 60 {
+        format!("{secs} s")
+    } else {
+        format!("{}:{:02}", secs / 60, secs % 60)
+    }
+}
+
 /// The colour a surface gets when switched to a solid colour.
 const DEFAULT_SOLID: [u8; 3] = [255, 255, 255];
 
@@ -1658,6 +1842,51 @@ fn file_bar(ui: &mut egui::Ui, info: &EditorInfo, requests: &mut Vec<EditorActio
             }
             if ui.button(label).clicked() {
                 requests.push(action);
+            }
+        }
+    });
+}
+
+/// Scene keys, outside text fields: 1 to 9 recall the first nine scenes,
+/// Page Down and Page Up change to the next or previous one.
+fn scene_keys(ctx: &egui::Context, project: &Project, actions: &mut Vec<EditorAction>) {
+    if ctx.egui_wants_keyboard_input() {
+        return;
+    }
+    const DIGITS: [Key; 9] = [
+        Key::Num1,
+        Key::Num2,
+        Key::Num3,
+        Key::Num4,
+        Key::Num5,
+        Key::Num6,
+        Key::Num7,
+        Key::Num8,
+        Key::Num9,
+    ];
+    ctx.input(|i| {
+        for event in &i.events {
+            let egui::Event::Key {
+                key,
+                pressed: true,
+                repeat: false,
+                modifiers,
+                ..
+            } = event
+            else {
+                continue;
+            };
+            if modifiers.command || modifiers.alt {
+                continue;
+            }
+            if let Some(n) = DIGITS.iter().position(|d| d == key) {
+                if let Some(scene) = project.scenes.get(n) {
+                    actions.push(EditorAction::RecallScene(scene.id));
+                }
+            } else if *key == Key::PageDown {
+                actions.push(EditorAction::StepScene(1));
+            } else if *key == Key::PageUp {
+                actions.push(EditorAction::StepScene(-1));
             }
         }
     });

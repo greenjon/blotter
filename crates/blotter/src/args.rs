@@ -10,6 +10,8 @@ Options:
                        the first surface
   --output <N>         Open the fullscreen output on monitor N (0 = first)
   --show               Start in show mode (the mapping can't be edited)
+  --scene <N|NAME>     Start in this scene: its number in the list (1 =
+                       first) or its name
   --smoke-frames <N>   Draw N frames, check the preview rendered, then exit
                        (exit code 0 = pass, 1 = fail). With --pipewire, also
                        waits for a video frame. Never resumes or autosaves.
@@ -26,6 +28,7 @@ pub struct Args {
     pub pipewire: Option<String>,
     pub output: Option<usize>,
     pub show: bool,
+    pub scene: Option<String>,
     pub smoke_frames: Option<u64>,
     pub dump_frame: Option<std::path::PathBuf>,
     pub help: bool,
@@ -44,6 +47,7 @@ impl Args {
                 }
                 "--fresh" => args.fresh = true,
                 "--show" => args.show = true,
+                "--scene" => args.scene = Some(it.next().ok_or("--scene needs a number or name")?),
                 "--project" => {
                     args.project = Some(it.next().ok_or("--project needs a path")?.into());
                 }
@@ -91,6 +95,7 @@ mod tests {
                 pipewire: None,
                 output: None,
                 show: false,
+                scene: None,
                 smoke_frames: Some(5),
                 dump_frame: None,
                 help: false

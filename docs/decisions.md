@@ -251,6 +251,30 @@ blotter         the binary: windows, event loop, mode selection
   or power cut comes back in show mode. `--show` starts in it, for
   autostart scripts.
 
+### Scenes
+
+- A scene records each surface's look: source, visibility, opacity and
+  colour. Never the mapping, so recalling a scene can't move anything,
+  and scenes work in show mode. Surfaces added after a scene was saved
+  keep their look when it is recalled.
+- Recalling gives the surfaces the scene's looks at once (the editor
+  shows the new state) and keeps a copy of the old state for the output
+  to fade from. The fade draws both states into offscreen textures and
+  mixes them, so it is exact whatever the blend modes and overlaps.
+  The offscreen textures are freed when no fade is running.
+- A fade waits up to 1.5 s for sources that are new in the scene (a video
+  file starting) to show a picture, so it doesn't fade through "no
+  signal".
+- Recalls are live actions, not edits: they don't go on the undo stack
+  (a cycling show would bury the edits), but the project counts as
+  changed and is autosaved, and the session remembers the active scene.
+- The automatic cycle steps through the scenes marked for it, in list
+  order or shuffled (never the same scene twice in a row), changing every
+  "hold" seconds, fade included. Its settings are part of the project, so
+  a show file starts cycling when it is opened.
+- Keys 1 to 9 recall the first nine scenes, Page Down and Page Up step
+  through them. `--scene` starts in a scene, by number or name.
+
 ## Video input
 
 ### PipeWire (implemented)

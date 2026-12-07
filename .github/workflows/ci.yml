@@ -85,6 +85,10 @@ jobs:
             target/debug/blotter --smoke-frames 5 --gles --project ci/video-test.blotter --dump-frame frames/video-gles.png
           xvfb-run -a -s "-screen 0 1280x1024x24" \
             target/debug/blotter --smoke-frames 5 --project ci/video-mp4-test.blotter --dump-frame frames/video-mp4.png
+          xvfb-run -a -s "-screen 0 1280x1024x24" \
+            target/debug/blotter --smoke-frames 5 --project ci/scenes-test.blotter --scene Red --dump-frame frames/scenes.png
+          xvfb-run -a -s "-screen 0 1280x1024x24" \
+            target/debug/blotter --smoke-frames 5 --gles --project ci/scenes-test.blotter --scene 3 --dump-frame frames/scenes-gles.png
 
       - name: Smoke test (Linux, PipeWire input)
         if: runner.os == 'Linux'
@@ -107,6 +111,7 @@ jobs:
           target/debug/blotter --smoke-frames 5 --project ci/layers-test.blotter --dump-frame frames/layers.png
           target/debug/blotter --smoke-frames 5 --project ci/images-test.blotter --dump-frame frames/images.png
           target/debug/blotter --smoke-frames 5 --project ci/video-test.blotter --dump-frame frames/video.png
+          target/debug/blotter --smoke-frames 5 --project ci/scenes-test.blotter --scene Red --dump-frame frames/scenes.png
 
       - name: Upload rendered frames
         if: always()
@@ -197,7 +202,7 @@ jobs:
           cp mesa/x64/*.dll smoke/
           export PATH="$(echo "$PATH" | tr ':' '\n' | grep -vi gstreamer | paste -sd:)"
           mkdir -p frames
-          for test in "" mesh masks input layers images video video-mp4; do
+          for test in "" mesh masks input layers images video video-mp4 scenes; do
             project=()
             [ -n "$test" ] && project=(--project "ci/$test-test.blotter")
             smoke/blotter.exe --smoke-frames 5 "${project[@]}" --dump-frame "frames/${test:-core}.png"

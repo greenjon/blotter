@@ -52,7 +52,7 @@ and camera-based auto-calibration.
 
 1. ✅ **Show mode.** Locks the mapping against accidental edits and hides
    editing overlays on the projector, while scenes stay playable.
-2. **Scenes.** Snapshots of which source each surface shows, plus
+2. ✅ **Scenes.** Snapshots of which source each surface shows, plus
    visibility, opacity and colour. Crossfade between scenes, and cycle
    through them automatically on a timer for unattended variety.
 3. **Live control.** Keyboard shortcuts, MIDI and OSC to trigger scenes and

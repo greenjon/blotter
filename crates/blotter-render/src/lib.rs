@@ -5,6 +5,7 @@
 //! as `gl_Position.w`, so the GPU's perspective-correct interpolation makes
 //! the warp exact with only two triangles per surface.
 
+mod fade;
 mod mask;
 mod overlay;
 mod shader;
@@ -117,6 +118,7 @@ pub struct Renderer {
     quad: GpuMesh,
     masks: mask::MaskRenderer,
     overlay: overlay::OverlayRenderer,
+    fader: fade::Fader,
     u_mask: Option<glow::UniformLocation>,
     test_pattern: glow::Texture,
     /// Shown on surfaces whose source has not delivered a frame.
@@ -166,6 +168,7 @@ impl Renderer {
                 meshes: HashMap::new(),
                 masks: mask::MaskRenderer::new(gl, flavor)?,
                 overlay: overlay::OverlayRenderer::new(gl, flavor)?,
+                fader: fade::Fader::new(gl, flavor)?,
                 u_mask: gl.get_uniform_location(program, "u_mask"),
                 test_pattern,
                 no_signal,
@@ -242,6 +245,50 @@ impl Renderer {
     pub fn draw(&mut self, gl: &glow::Context, project: &Project, viewport: Viewport, view: View) {
         self.sync_meshes(gl, project);
         self.masks.sync(gl, project);
+        self.draw_surfaces(gl, project, viewport, view);
+    }
+
+    /// Like [`Self::draw`], for a crossfade between two looks of the same
+    /// mapping: `t` 0 shows `from`, 1 shows `to`. Meshes and masks come
+    /// from `to`.
+    pub fn draw_fade(
+        &mut self,
+        gl: &glow::Context,
+        from: &Project,
+        to: &Project,
+        t: f32,
+        viewport: Viewport,
+        view: View,
+    ) {
+        self.sync_meshes(gl, to);
+        self.masks.sync(gl, to);
+        let size = (viewport.width, viewport.height);
+        let at_origin = Viewport {
+            x: 0,
+            y: 0,
+            width: viewport.width,
+            height: viewport.height,
+        };
+        // SAFETY: GL calls on a current context using objects owned by `self`.
+        unsafe {
+            for (which, project) in [from, to].into_iter().enumerate() {
+                if !self.fader.bind(gl, size, which) {
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+                    return self.draw_surfaces(gl, to, viewport, view);
+                }
+                self.draw_surfaces(gl, project, at_origin, view);
+            }
+            self.fader.composite(gl, viewport, t);
+        }
+    }
+
+    /// Frees the memory used for crossfades, when none is running.
+    pub fn release_fade_buffers(&mut self, gl: &glow::Context) {
+        // SAFETY: deletes objects this renderer created, on a current context.
+        unsafe { self.fader.release(gl) };
+    }
+
+    fn draw_surfaces(&self, gl: &glow::Context, project: &Project, viewport: Viewport, view: View) {
         // SAFETY: GL calls on a current context using objects owned by `self`.
         unsafe {
             self.begin(gl, viewport, view);
@@ -438,7 +485,7 @@ impl Renderer {
     }
 
     /// Deletes GL resources. The context must be current.
-    pub fn destroy(&self, gl: &glow::Context) {
+    pub fn destroy(&mut self, gl: &glow::Context) {
         // SAFETY: deletes objects created in `new`; `self` is not used afterwards.
         unsafe {
             gl.delete_program(self.program);
@@ -448,6 +495,7 @@ impl Renderer {
             self.quad.delete(gl);
             self.masks.destroy(gl);
             self.overlay.destroy(gl);
+            self.fader.destroy(gl);
             gl.delete_texture(self.test_pattern);
             gl.delete_texture(self.no_signal);
             for s in self.sources.values() {
