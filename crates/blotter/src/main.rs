@@ -1,11 +1,13 @@
 //! Blotter's executable: owns the windows, the GL context and the event loop.
 
 mod args;
+mod autostart;
 mod control;
 mod document;
 mod gl_window;
 mod live;
 mod session;
+mod supervise;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -54,6 +56,13 @@ fn main() {
     if args.help {
         println!("{}", args::USAGE);
         return;
+    }
+    if args.supervise {
+        let rest = std::env::args()
+            .skip(1)
+            .filter(|a| a != "--supervise")
+            .collect();
+        std::process::exit(supervise::run(rest));
     }
 
     let event_loop = EventLoop::<UserEvent>::with_user_event()
@@ -200,6 +209,8 @@ struct Running {
     wanted_videos: WantedVideos,
     /// Live sources (by `source_key`) that are lost.
     lost: BTreeSet<String>,
+    /// Starts at login (`None`: unsupported). Checked once, not per frame.
+    autostart: Option<bool>,
     frames_drawn: u64,
     video_frames: u64,
     next_repaint: Option<Instant>,
@@ -352,6 +363,7 @@ impl App {
             wanted_images: WantedFiles::new(),
             wanted_videos: WantedVideos::new(),
             lost: BTreeSet::new(),
+            autostart: autostart::enabled(),
             frames_drawn: 0,
             video_frames: 0,
             next_repaint: None,
@@ -954,6 +966,13 @@ impl Running {
                     self.inputs.restart_videos();
                     Ok(())
                 }
+                EditorAction::SetAutostart(on) => {
+                    if let Err(e) = autostart::set(on) {
+                        self.notify(format!("Could not change starting at login: {e}"));
+                    }
+                    self.autostart = autostart::enabled();
+                    Ok(())
+                }
                 file_action => {
                     self.file_action(file_action);
                     Ok(())
@@ -1027,6 +1046,7 @@ impl Running {
             osc_status: self.osc_status.as_deref(),
             midi_ports: &midi_ports,
             learning: self.learning.as_ref(),
+            autostart: self.autostart,
         };
         let nothing = blotter_ui::Preview {
             clip: egui::Rect::NOTHING,

@@ -47,6 +47,8 @@ pub enum EditorAction {
     LearnMidi(Option<ControlAction>),
     /// Restart every video from its start point, together.
     RestartVideos,
+    /// Start Blotter at login (and restart it after a crash), or not.
+    SetAutostart(bool),
 }
 
 /// Which of a surface's sources is being chosen.
@@ -135,6 +137,8 @@ pub struct EditorInfo<'a> {
     pub midi_ports: &'a [String],
     /// The action waiting for a MIDI control to be moved.
     pub learning: Option<&'a ControlAction>,
+    /// Blotter starts at login; `None` where that isn't supported.
+    pub autostart: Option<bool>,
 }
 
 /// An action waiting for "discard unsaved changes?" confirmation.
@@ -1093,6 +1097,17 @@ impl Editor {
         if !self.show_mode {
             ui.checkbox(&mut self.projector_outlines, "Outlines on projector")
                 .on_hover_text("Show every surface's outline on the output, the selected one highlighted, for lining up. Not saved.");
+        }
+        if let Some(mut on) = info.autostart
+            && ui
+                .checkbox(&mut on, "Start at login")
+                .on_hover_text(
+                    "Start Blotter when you log in, resuming the last show on the same \
+                     projector, and start it again if it ever crashes",
+                )
+                .changed()
+        {
+            actions.push(EditorAction::SetAutostart(on));
         }
         if info.monitors.is_empty() {
             ui.weak("No monitors found");

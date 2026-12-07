@@ -175,7 +175,7 @@ impl Running {
         }
     }
 
-    fn notify(&mut self, message: String) {
+    pub(crate) fn notify(&mut self, message: String) {
         log::error!("{message}");
         self.notice = Some(message);
     }

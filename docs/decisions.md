@@ -358,6 +358,22 @@ blotter         the binary: windows, event loop, mode selection
 - Losses and recoveries are logged at warn/info, the record of an
   unattended night.
 
+### Start at login and crash restart
+
+- `--supervise` runs Blotter as a child process and starts it again when
+  it dies abnormally (non-zero exit, or a signal other than HUP, INT and
+  TERM, which mean someone stopped it). A normal quit ends supervision.
+  Doing it in Blotter itself, rather than with systemd or launchd, works
+  the same on every platform and needs no admin rights.
+- Restarts run without the first run's `--project`, `--scene` and so on,
+  so they resume the autosaved session, which holds everything since.
+- Failing within 10 s of starting doubles the pause before the next try,
+  from 1 s to at most 30 s: at boot the display may not be ready yet.
+- "Start at login" writes the platform's per-user autostart entry
+  (XDG autostart file, LaunchAgent, or the HKCU `Run` key) pointing at
+  the running executable with `--supervise`. No arguments otherwise, so
+  it resumes the last session.
+
 ## Video input
 
 ### PipeWire (implemented)

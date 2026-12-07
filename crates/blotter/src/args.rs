@@ -12,6 +12,8 @@ Options:
   --show               Start in show mode (the mapping can't be edited)
   --scene <N|NAME>     Start in this scene: its number in the list (1 =
                        first) or its name
+  --supervise          Run Blotter again whenever it crashes (\"Start at
+                       login\" uses this); closing it normally stops
   --smoke-frames <N>   Draw N frames, check the preview rendered, then exit
                        (exit code 0 = pass, 1 = fail). With --pipewire, also
                        waits for a video frame. Never resumes or autosaves.
@@ -32,6 +34,7 @@ pub struct Args {
     pub smoke_frames: Option<u64>,
     pub dump_frame: Option<std::path::PathBuf>,
     pub help: bool,
+    pub supervise: bool,
 }
 
 impl Args {
@@ -47,6 +50,7 @@ impl Args {
                 }
                 "--fresh" => args.fresh = true,
                 "--show" => args.show = true,
+                "--supervise" => args.supervise = true,
                 "--scene" => args.scene = Some(it.next().ok_or("--scene needs a number or name")?),
                 "--project" => {
                     args.project = Some(it.next().ok_or("--project needs a path")?.into());
@@ -98,7 +102,8 @@ mod tests {
                 scene: None,
                 smoke_frames: Some(5),
                 dump_frame: None,
-                help: false
+                help: false,
+                supervise: false,
             }
         );
         assert!(parse("--smoke-frames").is_err());

@@ -49,6 +49,12 @@ last session, unsaved changes included, and reopens the output on the same
 monitor. That way an unattended show survives a crash or power cut. Use
 `--fresh` to start with an empty project instead.
 
+Tick "Start at login" (under Output) to have Blotter start when you log
+in, resume the last show on the same projector, and start again by itself
+if it ever crashes. For a machine that runs a show on its own, set it to
+log in automatically too. Closing Blotter normally stops it until the next
+login. (Under the hood this runs `blotter --supervise`.)
+
 Useful options: `--project show.blotter` opens a project, `--pipewire NODE` puts a
 PipeWire source on the first surface, `--output N` opens the fullscreen output
 on monitor N, and `--gles` forces OpenGL ES 3.0. `--help` lists them all,

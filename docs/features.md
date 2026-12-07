@@ -66,6 +66,8 @@ and camera-based auto-calibration.
 7. ✅ **Robust inputs.** Status indicators, automatic reconnection, and a
    choice of what to show when a source drops (last frame, black, or
    fallback source).
+8. ✅ **Start at login.** One checkbox; Blotter then restarts itself after a
+   crash, resuming the autosaved session.
 
 ## Milestone 3: inputs everywhere
 
