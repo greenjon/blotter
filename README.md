@@ -46,7 +46,8 @@ including the smoke-test options CI uses. In the output window, Esc closes it.
 | `blotter-ui` | egui editor; emits commands, never touches GL |
 | `blotter` | The executable: windows, GL context, event loop |
 
-Design decisions and their reasons are in [docs/decisions.md](docs/decisions.md).
+Design decisions and their reasons are in [docs/decisions.md](docs/decisions.md);
+the feature roadmap is in [docs/features.md](docs/features.md).
 
 ## License
 
