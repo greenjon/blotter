@@ -50,7 +50,7 @@ and camera-based auto-calibration.
 
 ## Milestone 2: festival use
 
-1. **Show mode.** Locks the mapping against accidental edits and hides
+1. ✅ **Show mode.** Locks the mapping against accidental edits and hides
    editing overlays on the projector, while scenes stay playable.
 2. **Scenes.** Snapshots of which source each surface shows, plus
    visibility, opacity and colour. Crossfade between scenes, and cycle

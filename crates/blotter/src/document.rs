@@ -180,6 +180,7 @@ impl Running {
                 .as_ref()
                 .and_then(|o| self.monitors.get(o.monitor))
                 .and_then(|m| m.name()),
+            show_mode: self.show_mode,
         };
         match session.save(&self.project, &state) {
             Ok(()) => {

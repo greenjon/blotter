@@ -30,6 +30,8 @@ pub enum EditorAction {
     SaveAs,
     /// Ask for a media file to show on this surface.
     ChooseFile(SurfaceId, MediaKind),
+    /// Enter (`true`) or leave show mode (already confirmed).
+    SetShowMode(bool),
 }
 
 /// The kinds of media file a surface can show.
@@ -70,6 +72,8 @@ pub struct EditorInfo<'a> {
     pub source_problem: &'a dyn Fn(&Source) -> Option<String>,
     /// Width and height in pixels of a source's image, if it has one yet.
     pub source_size: &'a dyn Fn(&Source) -> Option<[f32; 2]>,
+    /// Show mode: the mapping can't be edited, only how surfaces look.
+    pub show_mode: bool,
 }
 
 /// An action waiting for "discard unsaved changes?" confirmation.
@@ -78,6 +82,10 @@ enum Pending {
     New,
     Open,
 }
+
+/// Leaving show mode is confirmed, so a stray click can't expose the mapping.
+const EXIT_SHOW_TEXT: &str =
+    "The mapping can be edited again, and editing aids may show on the projector.";
 
 #[derive(Default)]
 pub struct Editor {
@@ -101,6 +109,9 @@ pub struct Editor {
     /// the region and pointer position when the drag started. Decided at
     /// the start, since the region moves away from the press point.
     moving_input: Option<([Vec2; 4], Pos2)>,
+    /// Show mode, as last reported by the host.
+    show_mode: bool,
+    confirm_exit_show: bool,
 }
 
 /// Where the host draws the preview: the visible area, and where the whole
@@ -152,14 +163,15 @@ impl Editor {
 
     /// Whether the host should draw surface outlines on the output.
     pub fn projector_outlines(&self) -> bool {
-        self.projector_outlines
+        self.projector_outlines && !self.show_mode
     }
 
     /// The surface whose whole source the host should draw in the preview
     /// instead of the output, while its input region is being edited.
     pub fn showing_source(&self, project: &Project) -> Option<SurfaceId> {
         let id = self.selected?;
-        (self.edit_mode == EditMode::Input && project.surface(id).is_some()).then_some(id)
+        (!self.show_mode && self.edit_mode == EditMode::Input && project.surface(id).is_some())
+            .then_some(id)
     }
 
     /// Builds the editor UI. Returns the actions to apply and where (in egui
@@ -172,18 +184,23 @@ impl Editor {
         info: &EditorInfo,
     ) -> (Vec<EditorAction>, Preview) {
         let mut actions = Vec::new();
+        self.show_mode = info.show_mode;
+        if self.show_mode {
+            self.active = None;
+        }
 
         if self.selected.and_then(|id| project.surface(id)).is_none() {
             self.selected = project.surfaces.last().map(|s| s.id);
         }
 
         let mut file_requests = Vec::new();
-        shortcuts(ui.ctx(), &mut actions, &mut file_requests);
+        shortcuts(ui.ctx(), self.show_mode, &mut actions, &mut file_requests);
 
         egui::Panel::left("surfaces")
             .resizable(true)
             .show(ui, |ui| {
                 file_bar(ui, info, &mut file_requests);
+                self.show_mode_bar(ui, &mut actions);
                 ui.separator();
                 self.side_panel(ui, project, info, &mut actions);
             });
@@ -196,6 +213,7 @@ impl Editor {
             }
         }
         self.confirm_dialog(ui, &mut actions);
+        self.confirm_exit_show_dialog(ui, &mut actions);
 
         let preview = egui::CentralPanel::no_frame()
             .show(ui, |ui| {
@@ -222,7 +240,8 @@ impl Editor {
                 );
                 match source {
                     Some(source) => self.input_handles(ui, rect, project, &source, &mut actions),
-                    None => self.handles(ui, rect, project, &mut actions),
+                    None if !self.show_mode => self.handles(ui, rect, project, &mut actions),
+                    None => {}
                 }
                 self.view_controls(ui, clip, which);
                 Preview { clip, canvas: rect }
@@ -316,6 +335,9 @@ impl Editor {
             self.active = None;
             return;
         };
+        if self.show_mode {
+            return;
+        }
         let input = self.edit_mode == EditMode::Input;
         // A handle of another surface, or of another mode, no longer counts.
         let handle = self.active.filter(|&(id, h)| {
@@ -389,21 +411,11 @@ impl Editor {
         if let Some(notice) = info.notice {
             ui.colored_label(ui.visuals().warn_fg_color, notice);
         }
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(info.can_undo, egui::Button::new("Undo"))
-                .clicked()
-            {
-                actions.push(EditorAction::Undo);
-            }
-            if ui
-                .add_enabled(info.can_redo, egui::Button::new("Redo"))
-                .clicked()
-            {
-                actions.push(EditorAction::Redo);
-            }
-        });
-        ui.separator();
+        let show = self.show_mode;
+        // No undo in show mode: it could change the mapping.
+        if !show {
+            self.undo_bar(ui, info, actions);
+        }
 
         ui.label("Surfaces (top first)");
         let count = project.surfaces.len();
@@ -425,6 +437,16 @@ impl Editor {
                     self.selected = Some(id);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if show {
+                        let solo = ui
+                            .selectable_label(s.solo, "S")
+                            .on_hover_text("Solo: show only soloed surfaces");
+                        if solo.clicked() {
+                            let solo = !s.solo;
+                            actions.push(EditorAction::Apply(Command::SetSolo { id, solo }));
+                        }
+                        return;
+                    }
                     let down = ui
                         .add_enabled(
                             index > 0,
@@ -462,6 +484,28 @@ impl Editor {
                 });
             });
         }
+        if !show {
+            self.add_surface_menu(ui, project, actions);
+        }
+        ui.separator();
+
+        if let Some(s) = self.selected.and_then(|id| project.surface(id)) {
+            self.surface_controls(ui, s, info, actions);
+        }
+        ui.separator();
+        self.output_controls(ui, info, actions);
+
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+            ui.small(info.status);
+        });
+    }
+
+    fn add_surface_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        project: &Project,
+        actions: &mut Vec<EditorAction>,
+    ) {
         ui.menu_button("Add surface", |ui| {
             let n = project.surfaces.len() + 1;
             let shapes: [(&str, NewMasks); 3] = [
@@ -484,13 +528,25 @@ impl Editor {
                 }
             }
         });
-        ui.separator();
+    }
 
-        if let Some(s) = self.selected.and_then(|id| project.surface(id)) {
+    /// Controls for the selected surface. In show mode, only its look.
+    fn surface_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        s: &Surface,
+        info: &EditorInfo,
+        actions: &mut Vec<EditorAction>,
+    ) {
+        {
             let id = s.id;
-            let mut name = s.name.clone();
-            if ui.text_edit_singleline(&mut name).changed() {
-                actions.push(EditorAction::Continue(Command::Rename { id, name }));
+            if self.show_mode {
+                ui.strong(&s.name);
+            } else {
+                let mut name = s.name.clone();
+                if ui.text_edit_singleline(&mut name).changed() {
+                    actions.push(EditorAction::Continue(Command::Rename { id, name }));
+                }
             }
             let mut opacity = s.opacity;
             let r = ui.add(egui::Slider::new(&mut opacity, 0.0..=1.0).text("Opacity"));
@@ -510,6 +566,9 @@ impl Editor {
             }
             color_controls(ui, s, actions);
             source_picker(ui, id, &s.source, info, actions);
+            if self.show_mode {
+                return;
+            }
             ui.horizontal(|ui| {
                 ui.label("Edit");
                 ui.selectable_value(&mut self.edit_mode, EditMode::Mesh, "Mesh");
@@ -530,12 +589,88 @@ impl Editor {
                 }
             });
         }
-        ui.separator();
-        self.output_controls(ui, info, actions);
+    }
 
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-            ui.small(info.status);
+    fn undo_bar(&self, ui: &mut egui::Ui, info: &EditorInfo, actions: &mut Vec<EditorAction>) {
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(info.can_undo, egui::Button::new("Undo"))
+                .clicked()
+            {
+                actions.push(EditorAction::Undo);
+            }
+            if ui
+                .add_enabled(info.can_redo, egui::Button::new("Redo"))
+                .clicked()
+            {
+                actions.push(EditorAction::Redo);
+            }
         });
+        ui.separator();
+    }
+
+    /// Enters show mode, or shows that it is on with a way out.
+    fn show_mode_bar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<EditorAction>) {
+        if self.show_mode {
+            let banner = egui::Frame::new()
+                .fill(Color32::from_rgb(120, 20, 20))
+                .inner_margin(6.0)
+                .corner_radius(4.0);
+            banner.show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("SHOW MODE")
+                            .strong()
+                            .color(Color32::WHITE),
+                    );
+                    if ui.button("Exit…").clicked() {
+                        self.confirm_exit_show = true;
+                    }
+                });
+                ui.label(
+                    egui::RichText::new("Mapping locked. Looks and scenes stay live.")
+                        .small()
+                        .color(Color32::from_gray(230)),
+                );
+            });
+        } else if ui
+            .button("Enter show mode")
+            .on_hover_text(
+                "Lock the whole mapping and hide editing aids on the projector. Looks and scenes stay live.",
+            )
+            .clicked()
+        {
+            actions.push(EditorAction::SetShowMode(true));
+        }
+    }
+
+    fn confirm_exit_show_dialog(&mut self, ui: &egui::Ui, actions: &mut Vec<EditorAction>) {
+        if !self.confirm_exit_show {
+            return;
+        }
+        if !self.show_mode {
+            self.confirm_exit_show = false;
+            return;
+        }
+        let id = ui.make_persistent_id("confirm-exit-show");
+        let response = egui::Modal::new(id).show(ui.ctx(), |ui| {
+            ui.heading("Leave show mode?");
+            ui.label(EXIT_SHOW_TEXT);
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Leave show mode").clicked() {
+                    actions.push(EditorAction::SetShowMode(false));
+                    self.confirm_exit_show = false;
+                }
+                if ui.button("Stay").clicked() {
+                    self.confirm_exit_show = false;
+                }
+            });
+        });
+        if response.should_close() {
+            self.confirm_exit_show = false;
+        }
     }
 
     fn confirm_dialog(&mut self, ui: &egui::Ui, actions: &mut Vec<EditorAction>) {
@@ -570,8 +705,10 @@ impl Editor {
         actions: &mut Vec<EditorAction>,
     ) {
         ui.label("Output");
-        ui.checkbox(&mut self.projector_outlines, "Outlines on projector")
-            .on_hover_text("Show every surface's outline on the output, the selected one highlighted, for lining up. Not saved.");
+        if !self.show_mode {
+            ui.checkbox(&mut self.projector_outlines, "Outlines on projector")
+                .on_hover_text("Show every surface's outline on the output, the selected one highlighted, for lining up. Not saved.");
+        }
         if info.monitors.is_empty() {
             ui.weak("No monitors found");
             return;
@@ -1515,6 +1652,10 @@ fn file_bar(ui: &mut egui::Ui, info: &EditorInfo, requests: &mut Vec<EditorActio
             ("Save", EditorAction::Save),
             ("Save as…", EditorAction::SaveAs),
         ] {
+            let replaces = matches!(action, EditorAction::New | EditorAction::Open);
+            if replaces && info.show_mode {
+                continue;
+            }
             if ui.button(label).clicked() {
                 requests.push(action);
             }
@@ -1524,6 +1665,7 @@ fn file_bar(ui: &mut egui::Ui, info: &EditorInfo, requests: &mut Vec<EditorActio
 
 fn shortcuts(
     ctx: &egui::Context,
+    show_mode: bool,
     actions: &mut Vec<EditorAction>,
     file_requests: &mut Vec<EditorAction>,
 ) {
@@ -1532,9 +1674,12 @@ fn shortcuts(
     let undo = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
     ctx.input_mut(|i| {
         // Check the more specific shortcut first: Cmd+Shift+Z also matches Cmd+Z.
+        // Show mode has no undo: it could change the mapping.
         if i.consume_shortcut(&redo_shift) || i.consume_shortcut(&redo_y) {
-            actions.push(EditorAction::Redo);
-        } else if i.consume_shortcut(&undo) {
+            if !show_mode {
+                actions.push(EditorAction::Redo);
+            }
+        } else if i.consume_shortcut(&undo) && !show_mode {
             actions.push(EditorAction::Undo);
         }
         let shift_s = KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::S);
@@ -1556,7 +1701,10 @@ fn shortcuts(
         // Most specific first: Cmd+Shift+S also matches Cmd+S.
         for (shortcut, action) in file_keys {
             if i.consume_shortcut(&shortcut) {
-                file_requests.push(action);
+                let replaces = matches!(action, EditorAction::New | EditorAction::Open);
+                if !(show_mode && replaces) {
+                    file_requests.push(action);
+                }
                 break;
             }
         }

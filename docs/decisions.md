@@ -235,6 +235,22 @@ blotter         the binary: windows, event loop, mode selection
   out. It is turned off with `GL_FRAMEBUFFER_SRGB` where the driver allows
   (`GL_EXT_sRGB_write_control` on GLES).
 
+## Live use
+
+### Show mode
+
+- Show mode locks the whole mapping: geometry, masks, input regions,
+  which surfaces exist, their order, and undo (which could change any of
+  those). Looks (source, visibility, opacity, blend, colour, solo) stay
+  live, as do scenes. The host refuses mapping commands in show mode too
+  (`Command::changes_mapping`), so remote control can't get round it.
+- Editing aids are hidden on the projector, and New/Open are hidden so the
+  show can't be replaced by accident. Leaving show mode needs a
+  confirmation.
+- It is session state, not part of the project: a relaunch after a crash
+  or power cut comes back in show mode. `--show` starts in it, for
+  autostart scripts.
+
 ## Video input
 
 ### PipeWire (implemented)

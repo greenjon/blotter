@@ -9,6 +9,7 @@ Options:
   --pipewire <NODE>    Show the PipeWire video source with this node.name on
                        the first surface
   --output <N>         Open the fullscreen output on monitor N (0 = first)
+  --show               Start in show mode (the mapping can't be edited)
   --smoke-frames <N>   Draw N frames, check the preview rendered, then exit
                        (exit code 0 = pass, 1 = fail). With --pipewire, also
                        waits for a video frame. Never resumes or autosaves.
@@ -24,6 +25,7 @@ pub struct Args {
     pub fresh: bool,
     pub pipewire: Option<String>,
     pub output: Option<usize>,
+    pub show: bool,
     pub smoke_frames: Option<u64>,
     pub dump_frame: Option<std::path::PathBuf>,
     pub help: bool,
@@ -41,6 +43,7 @@ impl Args {
                     args.smoke_frames = Some(n.max(1));
                 }
                 "--fresh" => args.fresh = true,
+                "--show" => args.show = true,
                 "--project" => {
                     args.project = Some(it.next().ok_or("--project needs a path")?.into());
                 }
@@ -87,6 +90,7 @@ mod tests {
                 fresh: false,
                 pipewire: None,
                 output: None,
+                show: false,
                 smoke_frames: Some(5),
                 dump_frame: None,
                 help: false

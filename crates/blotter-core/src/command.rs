@@ -340,6 +340,37 @@ impl Command {
         })
     }
 
+    /// Whether the command changes the mapping (geometry, masks, input
+    /// region, which surfaces exist and their order) rather than only how
+    /// surfaces look. Show mode refuses these.
+    pub fn changes_mapping(&self) -> bool {
+        use Command::*;
+        match self {
+            SetBlend { .. }
+            | SetColor { .. }
+            | SetSolo { .. }
+            | SetOpacity { .. }
+            | SetVisible { .. }
+            | SetSource { .. } => false,
+            NewSurface { .. }
+            | InsertSurface { .. }
+            | RemoveSurface { .. }
+            | MoveSurface { .. }
+            | SetLocked { .. }
+            | SetCorner { .. }
+            | SetCorners { .. }
+            | SetMeshPoint { .. }
+            | SetMesh { .. }
+            | AddMask { .. }
+            | RemoveMask { .. }
+            | SetMask { .. }
+            | SetMaskPoint { .. }
+            | SetInputCorner { .. }
+            | SetInput { .. }
+            | Rename { .. } => true,
+        }
+    }
+
     /// Commands with the same key replace each other's effect, so a run of
     /// them can share one undo step.
     fn merge_key(&self) -> Option<(u8, SurfaceId, usize)> {

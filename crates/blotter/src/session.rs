@@ -20,6 +20,9 @@ pub struct SessionState {
     pub dirty: bool,
     /// Name of the monitor the output window was open on.
     pub output_monitor: Option<String>,
+    /// Show mode was on.
+    #[serde(default)]
+    pub show_mode: bool,
 }
 
 pub struct Session {
@@ -91,6 +94,7 @@ mod tests {
             project_path: Some("/shows/festival.blotter".into()),
             dirty: true,
             output_monitor: Some("HDMI-1".into()),
+            show_mode: true,
         };
         session.save(&project, &state).unwrap();
         assert_eq!(session.resume(), Some((project, state)));

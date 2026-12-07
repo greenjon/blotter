@@ -170,6 +170,8 @@ struct Running {
     title: String,
     /// Monitor name from the resumed session, to reopen the output on.
     resume_monitor: Option<String>,
+    /// The mapping can't be edited; see [`Command::changes_mapping`].
+    show_mode: bool,
 }
 
 impl App {
@@ -220,6 +222,7 @@ impl App {
             (None, false, Some(s)) => s.resume(),
             _ => None,
         };
+        let mut show_mode = self.args.show;
         let (mut project, project_path, dirty, resume_monitor, autosaved) =
             match (&self.args.project, resumed) {
                 (Some(path), _) => {
@@ -229,6 +232,7 @@ impl App {
                 }
                 (None, Some((p, state))) => {
                     log::info!("resuming the last session");
+                    show_mode |= state.show_mode;
                     (
                         p,
                         state.project_path,
@@ -240,6 +244,9 @@ impl App {
                 // Counts as autosaved, so an untouched fresh start keeps the old autosave.
                 (None, None) => (Project::with_default_surface(), None, false, None, true),
             };
+        if show_mode {
+            log::info!("show mode");
+        }
         if let Some(node) = &self.args.pipewire
             && let Some(first) = project.surfaces.first_mut()
         {
@@ -281,6 +288,7 @@ impl App {
             notice: None,
             title: String::new(),
             resume_monitor,
+            show_mode,
         })
     }
 
@@ -471,6 +479,14 @@ impl Running {
         Ok(())
     }
 
+    fn set_show_mode(&mut self, on: bool) {
+        if self.show_mode != on {
+            self.show_mode = on;
+            log::info!("show mode {}", if on { "on" } else { "off" });
+            self.autosaved_rev = None;
+        }
+    }
+
     fn close_output(&mut self) {
         if self.output.is_some() {
             // Never leave the context current on a surface that is being destroyed.
@@ -567,6 +583,10 @@ impl Running {
                     self.close_output();
                     Ok(())
                 }
+                EditorAction::SetShowMode(on) => {
+                    self.set_show_mode(on);
+                    Ok(())
+                }
                 file_action => {
                     self.file_action(file_action);
                     Ok(())
@@ -625,6 +645,7 @@ impl Running {
                 let (w, h) = self.renderer.source_size(source)?;
                 (w > 0 && h > 0).then_some([w as f32, h as f32])
             },
+            show_mode: self.show_mode,
         };
         let nothing = blotter_ui::Preview {
             clip: egui::Rect::NOTHING,
@@ -751,6 +772,13 @@ impl Running {
         let mut deferred = Vec::new();
         for action in actions {
             let result = match action {
+                EditorAction::Apply(cmd) | EditorAction::Continue(cmd)
+                    if self.show_mode && cmd.changes_mapping() =>
+                {
+                    log::warn!("show mode: the mapping can't be changed");
+                    Ok(false)
+                }
+                EditorAction::Undo | EditorAction::Redo if self.show_mode => Ok(false),
                 EditorAction::Apply(cmd) => {
                     self.history.apply(&mut self.project, cmd).map(|()| true)
                 }
