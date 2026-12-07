@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use blotter_core::{History, Project, Source, SurfaceId, file, file_candidates};
 use blotter_input::{InputKey, Inputs, WantedFiles};
-use blotter_render::{FrameRef, Renderer, Viewport, source_key};
+use blotter_render::{FrameRef, Renderer, View, Viewport, source_key};
 use blotter_ui::{Editor, EditorAction, EditorInfo, SourceChoice};
 use glow::HasContext;
 use winit::application::ApplicationHandler;
@@ -549,7 +549,7 @@ impl Running {
         smoke
     }
 
-    fn run_editor_ui(&mut self) -> (Vec<EditorAction>, egui::Rect) {
+    fn run_editor_ui(&mut self) -> (Vec<EditorAction>, blotter_ui::Preview) {
         let monitor_names: Vec<String> = self.monitors.iter().map(monitor_label).collect();
         let sources: Vec<SourceChoice> = self
             .inputs
@@ -588,7 +588,11 @@ impl Running {
                 (w > 0 && h > 0).then_some([w as f32, h as f32])
             },
         };
-        let mut result = (Vec::new(), egui::Rect::NOTHING);
+        let nothing = blotter_ui::Preview {
+            clip: egui::Rect::NOTHING,
+            canvas: egui::Rect::NOTHING,
+        };
+        let mut result = (Vec::new(), nothing);
         self.egui.run(&self.editor_window.window, |ui| {
             result = self.editor.show(ui, &self.project, &info);
         });
@@ -597,15 +601,26 @@ impl Running {
 
     /// Draws and presents the editor window. Returns the smoke-test result
     /// if this is the frame that decides it.
-    fn draw_editor(&mut self, args: &Args, preview: egui::Rect) -> Option<bool> {
+    fn draw_editor(&mut self, args: &Args, preview: blotter_ui::Preview) -> Option<bool> {
         self.gl.make_current(&self.editor_window);
         let size = self.editor_window.window.inner_size();
         let ppp = self.egui.egui_ctx.pixels_per_point();
         let viewport = Viewport {
-            x: (preview.min.x * ppp).round() as i32,
-            y: size.height as i32 - (preview.max.y * ppp).round() as i32,
-            width: (preview.width() * ppp).round() as i32,
-            height: (preview.height() * ppp).round() as i32,
+            x: (preview.clip.min.x * ppp).round() as i32,
+            y: size.height as i32 - (preview.clip.max.y * ppp).round() as i32,
+            width: (preview.clip.width() * ppp).round() as i32,
+            height: (preview.clip.height() * ppp).round() as i32,
+        };
+        let (clip, canvas) = (preview.clip, preview.canvas);
+        let view = View {
+            offset: [
+                (canvas.min.x - clip.min.x) / clip.width(),
+                (canvas.min.y - clip.min.y) / clip.height(),
+            ],
+            scale: [
+                canvas.width() / clip.width(),
+                canvas.height() / clip.height(),
+            ],
         };
 
         // SAFETY: our context is current on this thread.
@@ -621,8 +636,12 @@ impl Running {
             .and_then(|id| self.project.surface(id))
             .map(|s| s.source.clone());
         match source {
-            Some(source) => self.renderer.draw_source(&self.glow, &source, viewport),
-            None => self.renderer.draw(&self.glow, &self.project, viewport),
+            Some(source) => self
+                .renderer
+                .draw_source(&self.glow, &source, viewport, view),
+            None => self
+                .renderer
+                .draw(&self.glow, &self.project, viewport, view),
         }
         self.frames_drawn += 1;
 
@@ -653,7 +672,8 @@ impl Running {
             width: size.width as i32,
             height: size.height as i32,
         };
-        self.renderer.draw(&self.glow, &self.project, viewport);
+        self.renderer
+            .draw(&self.glow, &self.project, viewport, View::FULL);
         if last_smoke_frame && let Some(path) = &args.dump_frame {
             dump(&self.glow, size.width, size.height, &output_dump_path(path));
         }

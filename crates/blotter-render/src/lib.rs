@@ -34,6 +34,49 @@ pub struct Viewport {
     pub height: i32,
 }
 
+/// Where the output's (or source's) unit square lies within the viewport,
+/// in viewport-normalised coordinates (`(0, 0)` top-left): the editor's
+/// zoom and pan. Applied before the perspective maps, so it is exact.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    pub offset: [f32; 2],
+    pub scale: [f32; 2],
+}
+
+impl View {
+    /// The unit square fills the viewport.
+    pub const FULL: Self = Self {
+        offset: [0.0, 0.0],
+        scale: [1.0, 1.0],
+    };
+
+    fn apply(&self, p: Vec2) -> Vec2 {
+        Vec2::new(
+            self.offset[0] + p.x * self.scale[0],
+            self.offset[1] + p.y * self.scale[1],
+        )
+    }
+
+    /// The unit square's rectangle in framebuffer pixels, clipped to `viewport`.
+    fn canvas(&self, viewport: Viewport) -> Option<(i32, i32, i32, i32)> {
+        let (vx, vy, vw, vh) = (
+            viewport.x as f32,
+            viewport.y as f32,
+            viewport.width as f32,
+            viewport.height as f32,
+        );
+        let left = (vx + self.offset[0] * vw).max(vx);
+        let right = (vx + (self.offset[0] + self.scale[0]) * vw).min(vx + vw);
+        // GL rows count up from the bottom.
+        let top = (vy + vh - self.offset[1] * vh).min(vy + vh);
+        let bottom = (vy + vh - (self.offset[1] + self.scale[1]) * vh).max(vy);
+        (right > left && top > bottom).then(|| {
+            let (l, b) = (left.round() as i32, bottom.round() as i32);
+            (l, b, right.round() as i32 - l, top.round() as i32 - b)
+        })
+    }
+}
+
 /// A video frame to upload: 4 bytes per pixel, tightly packed rows, top row first.
 pub struct FrameRef<'a> {
     pub width: u32,
@@ -191,14 +234,15 @@ impl Renderer {
     ///
     /// Sets all the GL state it needs, so it can be interleaved with other
     /// renderers (such as egui's) on the same context.
-    pub fn draw(&mut self, gl: &glow::Context, project: &Project, viewport: Viewport) {
+    pub fn draw(&mut self, gl: &glow::Context, project: &Project, viewport: Viewport, view: View) {
         self.sync_meshes(gl, project);
         self.masks.sync(gl, project);
         // SAFETY: GL calls on a current context using objects owned by `self`.
         unsafe {
-            self.begin(gl, viewport);
+            self.begin(gl, viewport, view);
             for surface in project.drawn_surfaces() {
-                let Some(h) = Homography::unit_square_to_quad(surface.corners.map(to_ndc)) else {
+                let corners = surface.corners.map(|c| to_ndc(view.apply(c)));
+                let Some(h) = Homography::unit_square_to_quad(corners) else {
                     continue; // Degenerate or folded quad: nothing sensible to draw.
                 };
                 let Some(mesh) = self.meshes.get(&surface.id) else {
@@ -225,13 +269,20 @@ impl Renderer {
 
     /// Clears `viewport` to black and draws the whole image of `source` into
     /// it, for choosing an input region.
-    pub fn draw_source(&mut self, gl: &glow::Context, source: &Source, viewport: Viewport) {
-        let Some(h) = Homography::unit_square_to_quad(UNIT_SQUARE.map(to_ndc)) else {
+    pub fn draw_source(
+        &mut self,
+        gl: &glow::Context,
+        source: &Source,
+        viewport: Viewport,
+        view: View,
+    ) {
+        let corners = UNIT_SQUARE.map(|c| to_ndc(view.apply(c)));
+        let Some(h) = Homography::unit_square_to_quad(corners) else {
             return;
         };
         // SAFETY: GL calls on a current context using objects owned by `self`.
         unsafe {
-            self.begin(gl, viewport);
+            self.begin(gl, viewport, view);
             let quad = DrawQuad {
                 vao: self.quad.vao,
                 index_count: self.quad.index_count,
@@ -266,13 +317,22 @@ impl Renderer {
 
     /// # Safety
     /// A GL context must be current.
-    unsafe fn begin(&self, gl: &glow::Context, viewport: Viewport) {
+    unsafe fn begin(&self, gl: &glow::Context, viewport: Viewport, view: View) {
         unsafe {
             gl.viewport(viewport.x, viewport.y, viewport.width, viewport.height);
             gl.enable(glow::SCISSOR_TEST);
             gl.scissor(viewport.x, viewport.y, viewport.width, viewport.height);
-            gl.clear_color(0.0, 0.0, 0.0, 1.0);
-            gl.clear(glow::COLOR_BUFFER_BIT);
+            if view != View::FULL {
+                // Around the canvas: the editor's background.
+                gl.clear_color(0.1, 0.1, 0.1, 1.0);
+                gl.clear(glow::COLOR_BUFFER_BIT);
+            }
+            if let Some((x, y, w, h)) = view.canvas(viewport) {
+                gl.scissor(x, y, w, h);
+                gl.clear_color(0.0, 0.0, 0.0, 1.0);
+                gl.clear(glow::COLOR_BUFFER_BIT);
+            }
+            gl.scissor(viewport.x, viewport.y, viewport.width, viewport.height);
 
             gl.disable(glow::DEPTH_TEST);
             gl.disable(glow::CULL_FACE);

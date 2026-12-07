@@ -89,11 +89,43 @@ pub struct Editor {
     selected_mask: usize,
     /// The handle the arrow keys move: the last one clicked or dragged.
     active: Option<(SurfaceId, Handle)>,
+    /// Zoom and pan of the preview: of the output, and of the source in
+    /// Input mode.
+    views: [View; 2],
+    /// A middle-button drag is panning the preview.
+    panning: bool,
     /// While a drag that started inside the selected input region moves it:
     /// the region and pointer position when the drag started. Decided at
     /// the start, since the region moves away from the press point.
     moving_input: Option<([Vec2; 4], Pos2)>,
 }
+
+/// Where the host draws the preview: the visible area, and where the whole
+/// output (or source, in Input mode) lies, which zoom and pan can make larger
+/// than the visible area.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Preview {
+    pub clip: Rect,
+    pub canvas: Rect,
+}
+
+/// Zoom and pan of the preview, relative to fitting it in the panel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct View {
+    zoom: f32,
+    pan: egui::Vec2,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            zoom: 1.0,
+            pan: egui::Vec2::ZERO,
+        }
+    }
+}
+
+const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.25..=32.0;
 
 /// Which handles the selected surface shows besides its corners.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -117,15 +149,15 @@ impl Editor {
         (self.edit_mode == EditMode::Input && project.surface(id).is_some()).then_some(id)
     }
 
-    /// Builds the editor UI. Returns the actions to apply and the rectangle
-    /// (in egui points) where the host should draw the output preview, or
-    /// the source (see [`Self::showing_source`]).
+    /// Builds the editor UI. Returns the actions to apply and where (in egui
+    /// points) the host should draw the output preview, or the source (see
+    /// [`Self::showing_source`]).
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         project: &Project,
         info: &EditorInfo,
-    ) -> (Vec<EditorAction>, Rect) {
+    ) -> (Vec<EditorAction>, Preview) {
         let mut actions = Vec::new();
 
         if self.selected.and_then(|id| project.surface(id)).is_none() {
@@ -162,7 +194,13 @@ impl Editor {
                     Some(source) => (info.source_size)(source).map_or(16.0 / 9.0, |[w, h]| w / h),
                     None => info.output_size[0] / info.output_size[1],
                 };
-                let rect = fit_aspect(ui.max_rect().shrink(8.0), aspect);
+                let clip = ui.max_rect().shrink(8.0);
+                let fit = fit_aspect(clip, aspect);
+                let which = usize::from(source.is_some());
+                self.zoom_and_pan(ui, clip, fit, which);
+                let view = self.views[which];
+                let rect = Rect::from_center_size(fit.center() + view.pan, fit.size() * view.zoom);
+                ui.set_clip_rect(clip);
                 ui.painter().rect_stroke(
                     rect,
                     0.0,
@@ -173,12 +211,82 @@ impl Editor {
                     Some(source) => self.input_handles(ui, rect, project, &source, &mut actions),
                     None => self.handles(ui, rect, project, &mut actions),
                 }
-                rect
+                self.view_controls(ui, clip, which);
+                Preview { clip, canvas: rect }
             })
             .inner;
 
         self.keyboard_nudge(ui.ctx(), project, info, &mut actions);
         (actions, preview)
+    }
+
+    /// Ctrl+scroll or pinch zooms around the pointer; scrolling or dragging
+    /// with the middle button pans.
+    fn zoom_and_pan(&mut self, ui: &egui::Ui, clip: Rect, fit: Rect, which: usize) {
+        let over = ui.rect_contains_pointer(clip);
+        let (pointer, zoom, scroll, middle_pressed, middle_down, delta) = ui.input(|i| {
+            (
+                i.pointer.hover_pos(),
+                i.zoom_delta(),
+                i.smooth_scroll_delta,
+                i.pointer.button_pressed(egui::PointerButton::Middle),
+                i.pointer.middle_down(),
+                i.pointer.delta(),
+            )
+        });
+        // egui may run the UI twice in a frame; take each input once.
+        if ui.ctx().current_pass_index() > 0 {
+            return;
+        }
+        let view = &mut self.views[which];
+        if over
+            && zoom != 1.0
+            && let Some(p) = pointer
+        {
+            let new = (view.zoom * zoom).clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end());
+            // Keep the point under the pointer where it is.
+            let centre = fit.center() + view.pan;
+            let new_centre = p + (centre - p) * (new / view.zoom);
+            view.pan = new_centre - fit.center();
+            view.zoom = new;
+        }
+        if over {
+            view.pan += scroll;
+        }
+        if middle_pressed && over {
+            self.panning = true;
+        }
+        if !middle_down {
+            self.panning = false;
+        }
+        // Motion from before the button went down doesn't count.
+        if self.panning && !middle_pressed {
+            view.pan += delta;
+        }
+    }
+
+    /// Zoom level and a Fit button, while zoomed or panned.
+    fn view_controls(&mut self, ui: &mut egui::Ui, clip: Rect, which: usize) {
+        let view = self.views[which];
+        if view == View::default() {
+            return;
+        }
+        let area = Rect::from_min_size(
+            clip.right_top() + egui::vec2(-120.0, 6.0),
+            egui::vec2(114.0, 24.0),
+        );
+        ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .button("Fit")
+                    .on_hover_text("Show the whole preview")
+                    .clicked()
+                {
+                    self.views[which] = View::default();
+                }
+                ui.label(format!("{:.0}%", view.zoom * 100.0));
+            });
+        });
     }
 
     /// Arrow keys move the active handle, or the whole selected surface (its
@@ -555,7 +663,7 @@ impl Editor {
                     if r.drag_started() || r.clicked() {
                         self.active = Some(handle);
                     }
-                    if r.dragged()
+                    if r.dragged_by(egui::PointerButton::Primary)
                         && let Some(pos) = r.interact_pointer_pos()
                         && let Some(local) = inverse.apply(from_screen(pos))
                         && h.in_front(local)
@@ -603,7 +711,7 @@ impl Editor {
                     self.selected = Some(s.id);
                     self.active = Some(handle);
                 }
-                if r.dragged()
+                if r.dragged_by(egui::PointerButton::Primary)
                     && let Some(pos) = r.interact_pointer_pos()
                 {
                     let pos = snapped(ui, &painter, pos, &snap_points, &xs, &ys);
@@ -732,13 +840,13 @@ impl Editor {
         {
             self.selected = Some(s.id);
         }
-        if background.drag_started() {
+        if background.drag_started_by(egui::PointerButton::Primary) {
             self.moving_input = ui
                 .input(|i| i.pointer.press_origin())
                 .filter(|&start| inside_quad(selected.input.map(to_screen), start))
                 .map(|start| (selected.input, start));
         }
-        if !background.dragged() || selected.locked {
+        if !background.dragged_by(egui::PointerButton::Primary) || selected.locked {
             self.moving_input = None;
         }
         if let Some((start_input, start)) = self.moving_input
@@ -789,7 +897,7 @@ impl Editor {
             if r.drag_started() || r.clicked() {
                 self.active = Some(handle);
             }
-            if r.dragged()
+            if r.dragged_by(egui::PointerButton::Primary)
                 && let Some(pos) = r.interact_pointer_pos()
             {
                 let pos = snapped(ui, &painter, pos, &snap_points, &xs, &ys);
@@ -957,7 +1065,7 @@ impl Editor {
                     self.selected_mask = m;
                     self.active = Some(handle);
                 }
-                if r.dragged()
+                if r.dragged_by(egui::PointerButton::Primary)
                     && let Some(pos) = r.interact_pointer_pos()
                     && let Some(uv) = screen_to_uv(pos)
                 {
