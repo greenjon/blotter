@@ -19,8 +19,6 @@ jobs:
           - { name: Linux x86_64, os: ubuntu-24.04 }
           - { name: Linux arm64, os: ubuntu-24.04-arm }
           - { name: macOS arm64, os: macos-latest }
-          # No GStreamer on the Windows runner yet: build without video files.
-          - { name: Windows x86_64, os: windows-latest, features: --no-default-features }
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -46,14 +44,14 @@ jobs:
         if: matrix.os == 'ubuntu-24.04'
         run: cargo fmt --all --check
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked ${{ matrix.features }} -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Clippy (without video)
         if: matrix.os == 'ubuntu-24.04'
         run: cargo clippy --workspace --all-targets --locked --no-default-features -- -D warnings
       - name: Test
-        run: cargo test --workspace --locked ${{ matrix.features }}
+        run: cargo test --workspace --locked
       - name: Build
-        run: cargo build --workspace --locked ${{ matrix.features }}
+        run: cargo build --workspace --locked
 
       # Smoke tests open a real window, draw a few frames with the test
       # pattern, and check the preview actually rendered.
@@ -85,6 +83,8 @@ jobs:
             target/debug/blotter --smoke-frames 5 --project ci/video-test.blotter --dump-frame frames/video.png
           xvfb-run -a -s "-screen 0 1280x1024x24" \
             target/debug/blotter --smoke-frames 5 --gles --project ci/video-test.blotter --dump-frame frames/video-gles.png
+          xvfb-run -a -s "-screen 0 1280x1024x24" \
+            target/debug/blotter --smoke-frames 5 --project ci/video-mp4-test.blotter --dump-frame frames/video-mp4.png
 
       - name: Smoke test (Linux, PipeWire input)
         if: runner.os == 'Linux'
@@ -109,12 +109,119 @@ jobs:
           target/debug/blotter --smoke-frames 5 --project ci/video-test.blotter --dump-frame frames/video.png
 
       - name: Upload rendered frames
-        if: always() && runner.os != 'Windows'
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: frames-${{ matrix.os }}
           path: frames/
           if-no-files-found: ignore
 
-      # Windows runners only have GDI's OpenGL 1.1. A software GL (Mesa for
-      # Windows) is needed for a smoke test; build-only for now.
+  # Windows builds a release package with GStreamer bundled, smoke-tests the
+  # package itself, and attaches it to a draft GitHub release for v* tags.
+  windows:
+    name: Windows x86_64
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      GSTREAMER_VERSION: 1.28.9
+      GSTREAMER_ROOT: C:\gstreamer\1.0\msvc_x86_64
+      MESA_VERSION: 26.3.1
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Cache the GStreamer installer
+        uses: actions/cache@v4
+        with:
+          path: gstreamer-installer
+          key: gstreamer-msvc-x86_64-${{ env.GSTREAMER_VERSION }}
+      - name: Install GStreamer
+        shell: pwsh
+        run: |
+          $name = "gstreamer-1.0-msvc-x86_64-$env:GSTREAMER_VERSION.exe"
+          $url = "https://gstreamer.freedesktop.org/data/pkg/windows/$env:GSTREAMER_VERSION/msvc/$name"
+          New-Item -ItemType Directory -Force gstreamer-installer | Out-Null
+          $installer = "gstreamer-installer\$name"
+          if (-not (Test-Path $installer)) {
+            Invoke-WebRequest $url -OutFile $installer
+            Invoke-WebRequest "$url.sha256sum" -OutFile "$installer.sha256sum"
+          }
+          $want = (Get-Content "$installer.sha256sum").Split(" ")[0]
+          $have = (Get-FileHash $installer -Algorithm SHA256).Hash
+          if ($want -ne $have) { throw "checksum mismatch: $have, expected $want" }
+          $p = Start-Process $installer -Wait -PassThru -ArgumentList `
+            '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/TYPE=devel', `
+            "/DIR=$env:GSTREAMER_ROOT", '/LOG=gstreamer-install.log'
+          if ($p.ExitCode -ne 0) {
+            Get-Content gstreamer-install.log -Tail 50
+            throw "GStreamer installer failed with exit code $($p.ExitCode)"
+          }
+          if (-not (Test-Path "$env:GSTREAMER_ROOT\lib\pkgconfig\gstreamer-1.0.pc")) {
+            throw "GStreamer development files are missing"
+          }
+          choco install pkgconfiglite --yes --no-progress --allow-empty-checksums
+          "PKG_CONFIG_PATH=$env:GSTREAMER_ROOT\lib\pkgconfig" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "$env:GSTREAMER_ROOT\bin" | Out-File $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --locked --release
+      - name: Build
+        run: cargo build --workspace --locked --release
+
+      - name: Package
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"; else version="${GITHUB_SHA::7}"; fi
+          name="blotter-$version-windows-x86_64"
+          echo "PACKAGE=$name" >> "$GITHUB_ENV"
+          pip install --quiet pefile
+          python packaging/windows/package.py target/release/blotter.exe "$GSTREAMER_ROOT" "dist/$name"
+          (cd dist && 7z a -bd "$name.zip" "$name" > /dev/null)
+
+      # Runs the packaged copy, with the installed GStreamer off the PATH, on
+      # Mesa's software OpenGL (the runner only has GDI's OpenGL 1.1).
+      - name: Smoke test (package, GL 3.3 core, Mesa llvmpipe)
+        shell: bash
+        env:
+          GALLIUM_DRIVER: llvmpipe
+        run: |
+          curl -sSfL -o mesa.7z "https://github.com/pal1000/mesa-dist-win/releases/download/$MESA_VERSION/mesa3d-$MESA_VERSION-release-msvc.7z"
+          7z x -bd -omesa mesa.7z > /dev/null
+          cp -r "dist/$PACKAGE" smoke
+          cp mesa/x64/*.dll smoke/
+          export PATH="$(echo "$PATH" | tr ':' '\n' | grep -vi gstreamer | paste -sd:)"
+          mkdir -p frames
+          for test in "" mesh masks input layers images video video-mp4; do
+            project=()
+            [ -n "$test" ] && project=(--project "ci/$test-test.blotter")
+            smoke/blotter.exe --smoke-frames 5 "${project[@]}" --dump-frame "frames/${test:-core}.png"
+          done
+
+      - name: Upload rendered frames
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frames-windows
+          path: frames/
+          if-no-files-found: ignore
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PACKAGE }}
+          path: dist/${{ env.PACKAGE }}/
+
+      - name: Attach to draft release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --draft --prerelease --title "Blotter $GITHUB_REF_NAME" --notes "Test build."
+          gh release upload "$GITHUB_REF_NAME" "dist/$PACKAGE.zip" --clobber

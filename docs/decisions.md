@@ -183,8 +183,15 @@ blotter         the binary: windows, event loop, mode selection
   zero-copy DMA-BUF import, are the planned speed-ups, important for the
   Pi.
 - Video is a cargo feature (`video`, on by default), so Blotter still
-  builds where GStreamer is not installed. Windows CI builds without it
-  until the GStreamer runtime is set up there.
+  builds where GStreamer is not installed.
+- **Windows package:** CI installs the official MSVC GStreamer and builds
+  a zip with only what playback needs: `packaging/windows/package.py`
+  copies a short list of plugins and follows DLL imports to the libraries
+  they use. Blotter notices the `gstreamer-1.0` plugin folder next to its
+  executable and points GStreamer there, with its own plugin registry, so
+  an installed GStreamer is neither needed nor mixed in. CI smoke-tests
+  the package itself on Mesa's software OpenGL, and `v*` tags attach it
+  to a draft release.
 - Planned: a pure-Rust HAP decoder that uploads DXT frames directly
   (`EXT_texture_compression_s3tc`), for the VJ format with almost no CPU
   cost.

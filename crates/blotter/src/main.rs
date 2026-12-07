@@ -31,7 +31,11 @@ use crate::session::Session;
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(20);
 
 fn main() {
+    let bundled_gstreamer = use_bundled_gstreamer();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    if let Some(plugins) = bundled_gstreamer {
+        log::info!("using the GStreamer plugins in {}", plugins.display());
+    }
     let args = match Args::parse(std::env::args().skip(1)) {
         Ok(a) => a,
         Err(msg) => {
@@ -60,6 +64,40 @@ fn main() {
         std::process::exit(1);
     }
     std::process::exit(app.exit_code);
+}
+
+/// Points GStreamer at the plugins shipped next to the executable, if
+/// there are any (the Windows package bundles them), so no installed
+/// GStreamer is needed and none is mixed in. Returns the plugin folder.
+///
+/// Must run before any other thread starts, since it changes the
+/// environment.
+fn use_bundled_gstreamer() -> Option<PathBuf> {
+    let dir = std::env::current_exe().ok()?.parent()?.to_owned();
+    let plugins = dir.join("gstreamer-1.0");
+    if !plugins.is_dir() {
+        return None;
+    }
+    let scanner = dir.join(format!(
+        "gst-plugin-scanner{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    // SAFETY: called first thing in `main`, while there is only one thread.
+    unsafe {
+        std::env::set_var("GST_PLUGIN_SYSTEM_PATH_1_0", &plugins);
+        std::env::remove_var("GST_PLUGIN_PATH_1_0");
+        std::env::remove_var("GST_PLUGIN_PATH");
+        if scanner.is_file() {
+            std::env::set_var("GST_PLUGIN_SCANNER_1_0", &scanner);
+        }
+        // A registry of our own, so an installed GStreamer of the same
+        // version doesn't make each side rescan its plugins every start.
+        if let Some(cache) = dirs::cache_dir() {
+            let registry = cache.join("blotter").join("gstreamer-registry.bin");
+            std::env::set_var("GST_REGISTRY_1_0", registry);
+        }
+    }
+    Some(plugins)
 }
 
 /// Events sent to the event loop from other threads.

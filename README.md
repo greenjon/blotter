@@ -28,7 +28,9 @@ On macOS, `brew install gstreamer pkgconf`. GStreamer plays video files;
 which formats work depends on its installed plugins (for H.264 and HEVC,
 `gstreamer1-plugin-libav` on Fedora or `gstreamer1.0-libav` on
 Debian/Ubuntu). To build without video files, and without GStreamer, use
-`cargo run -p blotter --no-default-features`. Windows builds do that for now.
+`cargo run -p blotter --no-default-features`. Windows builds need the
+MSVC GStreamer installer (choose the development install) and
+`pkg-config`; see the `windows` job in `.github/workflows/ci.yml`.
 
 To try a live input without a camera, publish GStreamer test bars:
 
