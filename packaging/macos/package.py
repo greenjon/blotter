@@ -40,7 +40,10 @@ ICON_SVG = HERE.parent / "linux" / "io.github.greenjon.blotter.svg"
 
 
 def run(*args: str) -> str:
-    return subprocess.run(args, check=True, capture_output=True, text=True).stdout
+    done = subprocess.run(args, capture_output=True, text=True)
+    if done.returncode != 0:
+        raise SystemExit(f"{' '.join(args)} failed ({done.returncode}):\n{done.stderr}{done.stdout}")
+    return done.stdout
 
 
 def install_name(path: Path) -> str | None:
@@ -201,11 +204,13 @@ def main() -> int:
         plistlib.dump(info, f)
 
     # Changing load commands breaks signatures: sign every file again
-    # (ad hoc), inside first, then the app.
+    # (ad hoc), inside first, then the app, which signs the main executable.
+    main_exe = macos / "blotter"
     for f, _, _ in reversed(todo):
-        run("codesign", "--force", "--sign", "-", str(f))
+        if f != main_exe:
+            run("codesign", "--force", "--sign", "-", str(f))
     run("codesign", "--force", "--sign", "-", str(app))
-    run("codesign", "--verify", "--strict", str(app))
+    run("codesign", "--verify", "--strict", "--verbose=2", str(app))
 
     libs = len(copied)
     size = sum(f.stat().st_size for f in app.rglob("*") if f.is_file()) / 1e6
