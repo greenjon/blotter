@@ -30,7 +30,8 @@ pub struct Gl {
 /// display.
 pub struct GlWindow<W = Window> {
     // Field order matters: the surface must drop before the window.
-    surface: Surface<WindowSurface>,
+    /// None while Android has taken the window away (in the background).
+    surface: Option<Surface<WindowSurface>>,
     pub window: W,
 }
 
@@ -85,7 +86,10 @@ impl Gl {
             context,
             flavor,
         };
-        let window = GlWindow { surface, window };
+        let window = GlWindow {
+            surface: Some(surface),
+            window,
+        };
         gl.set_vsync(&window, true);
         Ok((gl, window))
     }
@@ -98,7 +102,10 @@ impl Gl {
     ) -> Result<GlWindow, Box<dyn Error>> {
         let window = glutin_winit::finalize_window(event_loop, attributes, &self.config)?;
         let surface = create_surface(&self.config, &window)?;
-        Ok(GlWindow { surface, window })
+        Ok(GlWindow {
+            surface: Some(surface),
+            window,
+        })
     }
 
     /// Makes a GL surface for a native window that isn't winit's (Android's
@@ -124,12 +131,44 @@ impl Gl {
                 .display()
                 .create_window_surface(&self.config, &attributes)?
         };
-        Ok(GlWindow { surface, window })
+        Ok(GlWindow {
+            surface: Some(surface),
+            window,
+        })
+    }
+
+    /// Drops the window's surface, for when Android takes the window away.
+    /// Nothing is current afterwards.
+    #[cfg(target_os = "android")]
+    pub fn drop_surface(&self, window: &mut GlWindow) {
+        self.release_current();
+        window.surface = None;
+    }
+
+    /// Makes the window's surface again, when Android gives the window back.
+    #[cfg(target_os = "android")]
+    pub fn restore_surface(&self, window: &mut GlWindow) -> Result<(), Box<dyn Error>> {
+        if window.surface.is_none() {
+            window.surface = Some(create_surface(&self.config, &window.window)?);
+        }
+        Ok(())
+    }
+
+    /// Leaves no surface current, so one can go away safely.
+    #[cfg(target_os = "android")]
+    pub fn release_current(&self) {
+        if let Err(e) = self.context.make_not_current_in_place() {
+            log::warn!("could not release the GL context: {e}");
+        }
     }
 
     /// Directs GL drawing to `window`.
+    /// False if that failed, or the window has no surface.
     pub fn make_current<W>(&self, window: &GlWindow<W>) -> bool {
-        match self.context.make_current(&window.surface) {
+        let Some(surface) = &window.surface else {
+            return false;
+        };
+        match self.context.make_current(surface) {
             Ok(()) => true,
             Err(e) => {
                 log::error!("make_current failed: {e}");
@@ -148,7 +187,10 @@ impl Gl {
         } else {
             SwapInterval::DontWait
         };
-        if let Err(e) = window.surface.set_swap_interval(&self.context, interval) {
+        let Some(surface) = &window.surface else {
+            return;
+        };
+        if let Err(e) = surface.set_swap_interval(&self.context, interval) {
             log::warn!("could not set swap interval: {e}");
         }
     }
@@ -161,14 +203,21 @@ impl Gl {
     }
 
     pub fn resize<W>(&self, window: &GlWindow<W>, size: PhysicalSize<u32>) {
-        if let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) {
-            window.surface.resize(&self.context, w, h);
+        if let (Some(w), Some(h), Some(surface)) = (
+            NonZeroU32::new(size.width),
+            NonZeroU32::new(size.height),
+            &window.surface,
+        ) {
+            surface.resize(&self.context, w, h);
         }
     }
 
     /// Presents `window`, which must be current.
     pub fn swap_buffers<W>(&self, window: &GlWindow<W>) {
-        if let Err(e) = window.surface.swap_buffers(&self.context) {
+        let Some(surface) = &window.surface else {
+            return;
+        };
+        if let Err(e) = surface.swap_buffers(&self.context) {
             log::error!("swap_buffers failed: {e}");
         }
     }

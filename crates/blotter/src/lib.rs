@@ -44,6 +44,13 @@ use crate::session::Session;
 
 /// How long a smoke test may wait for its first video frame.
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(20);
+/// Android, in the background: how soon to draw the next output frame
+/// (buffer swaps wait for the display, so this only caps the rate)...
+#[cfg(target_os = "android")]
+const BACKGROUND_FRAME: Duration = Duration::from_millis(8);
+/// ...and how often to look around with no second display.
+#[cfg(target_os = "android")]
+const BACKGROUND_IDLE: Duration = Duration::from_secs(1);
 
 /// The desktop entry point.
 pub fn main() {
@@ -264,6 +271,10 @@ struct Running {
     /// Android: the change of the second display last acted on.
     #[cfg(target_os = "android")]
     display_generation: u64,
+    /// Android has taken the editor's window away (Blotter is in the
+    /// background, or the file picker is up). The output keeps going.
+    #[cfg(target_os = "android")]
+    background: bool,
     output: Option<Output>,
     editor_window: GlWindow,
     egui: egui_glow::EguiGlow,
@@ -434,6 +445,8 @@ impl App {
             display_output: None,
             #[cfg(target_os = "android")]
             display_generation: 0,
+            #[cfg(target_os = "android")]
+            background: false,
             editor_window,
             egui,
             renderer,
@@ -509,7 +522,9 @@ impl App {
 
 impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.running.is_some() {
+        if let Some(_r) = &mut self.running {
+            #[cfg(target_os = "android")]
+            _r.come_back();
             return;
         }
         let mut running = match self.start(event_loop) {
@@ -582,6 +597,30 @@ impl ApplicationHandler<UserEvent> for App {
                     self.smoke_done(event_loop, passed);
                 }
             }
+            // Android's Back key closes what is open, as Escape does.
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        logical_key: Key::Named(NamedKey::BrowserBack),
+                        state,
+                        repeat,
+                        ..
+                    },
+                ..
+            } if cfg!(target_os = "android") => {
+                r.egui
+                    .egui_winit
+                    .egui_input_mut()
+                    .events
+                    .push(egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: None,
+                        pressed: state == ElementState::Pressed,
+                        repeat,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                r.editor_window.window.request_redraw();
+            }
             other => {
                 let response = r.egui.on_window_event(&r.editor_window.window, &other);
                 if response.repaint {
@@ -632,6 +671,21 @@ impl ApplicationHandler<UserEvent> for App {
         if r.autosave_due().is_some_and(|t| t <= now) {
             r.autosave();
         }
+        #[cfg(target_os = "android")]
+        if r.background {
+            // No editor to draw: the output's own frames drive playback.
+            let wait = if r.draw_in_background(&self.args) {
+                BACKGROUND_FRAME
+            } else {
+                BACKGROUND_IDLE
+            };
+            let next = [Some(now + wait), r.autosave_due()]
+                .into_iter()
+                .flatten()
+                .min();
+            event_loop.set_control_flow(ControlFlow::WaitUntil(next.unwrap_or(now + wait)));
+            return;
+        }
         let live_due = r.live.wake_at(&r.project, now);
         if r.next_repaint.is_some_and(|t| t <= now) || live_due.is_some_and(|t| t <= now) {
             r.next_repaint = None;
@@ -652,12 +706,13 @@ impl ApplicationHandler<UserEvent> for App {
         self.shut_down();
     }
 
-    /// Android takes the window away when the app goes to the background.
-    /// Everything is saved and closed, and `resumed` starts again from the
-    /// autosaved session, as after a restart.
+    /// Android takes the window away when the app goes to the background,
+    /// or another activity (the file picker) covers it. Blotter keeps
+    /// running, and the output on a second display keeps going.
     fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
-        if cfg!(target_os = "android") {
-            self.shut_down();
+        #[cfg(target_os = "android")]
+        if let Some(r) = &mut self.running {
+            r.go_to_background();
         }
     }
 }
@@ -667,7 +722,9 @@ impl App {
         if let Some(mut r) = self.running.take() {
             #[cfg(target_os = "android")]
             {
-                r.gl.make_current(&r.editor_window);
+                if !r.gl.make_current(&r.editor_window) {
+                    r.gl.release_current();
+                }
                 r.display_output = None;
                 android::set_attached(false);
             }
@@ -675,9 +732,12 @@ impl App {
             // and the next launch should reopen it.
             r.autosave();
             r.close_output();
-            r.gl.make_current(&r.editor_window);
-            r.renderer.destroy(&r.glow);
-            r.egui.destroy();
+            // Without the editor's surface (Android, in the background)
+            // nothing can be current; the GL objects go with the process.
+            if r.gl.make_current(&r.editor_window) {
+                r.renderer.destroy(&r.glow);
+                r.egui.destroy();
+            }
         }
     }
 }
@@ -711,6 +771,61 @@ impl Running {
     /// Follows Android's second display: makes a GL surface for a new one,
     /// and drops the old one first (Android waits for that before it takes
     /// the display's surface away).
+    /// Android took the editor's window: drop its surface and keep going.
+    #[cfg(target_os = "android")]
+    fn go_to_background(&mut self) {
+        self.autosave();
+        self.gl.drop_surface(&mut self.editor_window);
+        self.background = true;
+        log::info!("in the background; the output keeps going");
+    }
+
+    /// Android gave the editor's window back.
+    #[cfg(target_os = "android")]
+    fn come_back(&mut self) {
+        if !self.background {
+            return;
+        }
+        if let Err(e) = self.gl.restore_surface(&mut self.editor_window) {
+            log::error!("could not draw the editor again: {e}");
+            return;
+        }
+        self.background = false;
+        // The output paces frames when there is one; else the editor does.
+        let editor_vsync = self.display_output.is_none();
+        self.gl.set_vsync(&self.editor_window, editor_vsync);
+        self.gl.make_current(&self.editor_window);
+        self.update_title();
+        self.editor_window.window.request_redraw();
+        log::info!("back in the foreground");
+    }
+
+    /// One frame of the output while the editor is hidden: inputs, show
+    /// control and scenes as usual, then the second display. False if there
+    /// is no second display to draw.
+    #[cfg(target_os = "android")]
+    fn draw_in_background(&mut self, args: &Args) -> bool {
+        self.sync_android();
+        let Some(output) = &self.display_output else {
+            return false;
+        };
+        if !self.gl.make_current(output) {
+            return false;
+        }
+        self.update_inputs();
+        self.update_lost();
+        self.sync_osc();
+        self.sync_remote();
+        self.publish_remote_state();
+        let ready = self.files_ready();
+        if self.live.tick(&mut self.project, Instant::now(), ready) {
+            self.mark_changed();
+            self.autosaved_rev = None;
+        }
+        self.draw_output(args, false);
+        true
+    }
+
     /// Picks up what changed on the Java side: the second display, and the
     /// file picker's answer.
     #[cfg(target_os = "android")]
@@ -734,8 +849,8 @@ impl Running {
             return;
         }
         self.display_generation = generation;
-        if self.display_output.take().is_some() {
-            self.gl.make_current(&self.editor_window);
+        if self.display_output.take().is_some() && !self.gl.make_current(&self.editor_window) {
+            self.gl.release_current();
         }
         android::set_attached(false);
         let Some(window) = window else {

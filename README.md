@@ -90,8 +90,10 @@ storage, so a show never depends on a file that might move. Videos play
 on Android's own decoders (H.264, H.265, VP8, VP9 and AV1, as the device
 supports), with the same speed, start, end and loop settings. Built-in
 sources, scenes, OSC and the phone remote work as on the desktop, and it
-resumes the last session. Not yet: live inputs. The output stops while
-Blotter is in the background, including while the file picker is open.
+resumes the last session. The output keeps going while Blotter is in the
+background or the file picker is open, and so do OSC and the phone remote
+while a second display is connected. Back closes menus and prompts, as
+Escape does on the desktop. Not yet: live inputs.
 
 ## Show control
 

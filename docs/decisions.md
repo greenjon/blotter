@@ -366,10 +366,18 @@ blotter         the binary: windows, event loop, mode selection
   GLES 3.0 through EGL. No Java or Kotlin, and no Gradle: the APK is put
   together by `packaging/android/build-apk.sh` with aapt2, zipalign and
   apksigner from the SDK. CI builds it for arm64 and x86_64.
-- Android takes the window away when the app goes to the background.
-  Rather than keep GL objects alive across that, Blotter saves and shuts
-  down on `suspended` and starts again from the autosaved session on
-  `resumed`, which the desktop already does after a crash.
+- Android takes the window away when the app goes to the background, or
+  another activity (the file picker) covers it. Blotter autosaves, drops
+  only the editor's EGL surface, and keeps running: the GL context stays,
+  and the output on a second display (its `Presentation` stays up while
+  the activity is stopped) is drawn from `about_to_wait` on a timer, with
+  inputs, scenes, OSC and the remote as usual. `resumed` makes the editor's
+  surface again. (The first version shut down and restarted from the
+  session instead, which blanked the projector whenever the picker opened.)
+  If Android ends the process in the background, the next start resumes
+  the session as after a crash. A display plugged in while Blotter is in
+  the background gets the output when Blotter comes back: Android shows no
+  new presentation for a stopped activity.
 - The projector output is a second display (HDMI, USB-C, wireless),
   found by `BlotterActivity.java` through `DisplayManager` and shown with a
   `Presentation`; the first presentation display gets the output, with no
@@ -388,10 +396,9 @@ blotter         the binary: windows, event loop, mode selection
   instead, so the image loader and the future video decoder keep reading
   plain paths, and a show can't lose a file or a permission mid-run.
   The cost is a second copy of each file.
-- The picker is another activity, so Blotter goes to the background while
-  it is up and comes back rebuilt from its session. The request and its
-  answer are kept in `android.rs`, outside the app state, and picked up on
-  the first frame after.
+- The picker's request and answer are kept in `android.rs`, outside the
+  app state, so an answer still lands if Android ended the process while
+  the picker was up.
 - The app runs full screen (immersive): the status and navigation bars
   covered the editor's edges.
 - Video on Android uses the system's decoders (MediaCodec, through the
@@ -405,8 +412,9 @@ blotter         the binary: windows, event loop, mode selection
   hitch at the loop point, where GStreamer's segment seeks have none.
   Decoding into a GL texture (no CPU copy) is the next step if 4K or
   several HD videos at once turn out too slow.
-- Not yet: the Back key (it does nothing; it could close popups and
-  prompts), MIDI, and keeping the output going in the background.
+- Back works as Escape: it closes menus and prompts. With nothing open it
+  does nothing, rather than leaving the app mid-show; Home leaves.
+- Not yet: MIDI (low priority on Android).
 - Test builds are signed with a throwaway key made at build time, so an
   update needs uninstalling the previous one. A release key comes with a
   real release.

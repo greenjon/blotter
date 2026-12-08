@@ -165,9 +165,10 @@ unsafe fn java_string(env: *mut JNIEnv, text: jstring) -> Option<String> {
 // File picker
 //
 // The picker is another activity: Blotter goes to the background while it
-// is up, and comes back rebuilt from its session (see `suspended` in
-// lib.rs). So the request and its answer are kept here, outside the app
-// state, and the answer is picked up on the next frame after it returns.
+// is up (see `suspended` in lib.rs), and Android may even end the process
+// meanwhile, to be restarted from the session. So the request and its
+// answer are kept here, outside the app state, and the answer is picked up
+// when the event loop next looks.
 
 static APP: Mutex<Option<AndroidApp>> = Mutex::new(None);
 
