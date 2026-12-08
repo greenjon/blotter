@@ -5,8 +5,9 @@
 # ABIs: arm64-v8a (phones, tablets, TV boxes; the default) and x86_64 (the
 # emulator). Needs ANDROID_HOME (default ~/Android/Sdk) with an NDK,
 # build-tools and a platform, and the Rust targets for the ABIs.
-# Signed with a throwaway key unless ANDROID_KEYSTORE (and
-# ANDROID_KEYSTORE_PASS) name a real one.
+# Signed with a throwaway key unless ANDROID_KEYSTORE (with
+# ANDROID_KEYSTORE_PASS, and ANDROID_KEY_ALIAS and ANDROID_KEY_PASS if the
+# keystore needs them) names a real one.
 set -euo pipefail
 
 OUT=${1:?usage: build-apk.sh <output dir> [abi ...]}
@@ -65,12 +66,18 @@ mkdir -p "$WORK/classes" "$WORK/dex"
 
 KEYSTORE=${ANDROID_KEYSTORE:-}
 PASS=${ANDROID_KEYSTORE_PASS:-android}
+ALIAS=${ANDROID_KEY_ALIAS:-}
+KEYPASS=${ANDROID_KEY_PASS:-$PASS}
 if [ -z "$KEYSTORE" ]; then
   KEYSTORE="$WORK/throwaway.keystore"
-  keytool -genkeypair -keystore "$KEYSTORE" -storepass "$PASS" -alias blotter \
+  ALIAS=blotter
+  KEYPASS=$PASS
+  keytool -genkeypair -keystore "$KEYSTORE" -storepass "$PASS" -alias "$ALIAS" \
     -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Blotter test build" > /dev/null 2>&1
 fi
 mkdir -p "$OUT"
 APK="$OUT/blotter-$VERSION.apk"
-"$TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-pass "pass:$PASS" --out "$APK" "$WORK/aligned.apk"
+"$TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-pass "pass:$PASS" \
+  ${ALIAS:+--ks-key-alias "$ALIAS"} --key-pass "pass:$KEYPASS" \
+  --out "$APK" "$WORK/aligned.apk"
 echo "$APK"

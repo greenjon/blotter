@@ -441,9 +441,12 @@ blotter         the binary: windows, event loop, mode selection
 - Not yet: MIDI (low priority on Android), screen capture of other apps
   (Android asks consent every time it starts, which doesn't suit an
   unattended show), NDI.
-- Test builds are signed with a throwaway key made at build time, so an
-  update needs uninstalling the previous one. A release key comes with a
-  real release.
+- CI signs every APK with the release key, kept in GitHub secrets
+  (`RELEASE_KEYSTORE_BASE64`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`,
+  `RELEASE_KEY_PASSWORD`, the same names as spazradio's), so each build
+  installs over the last. Builds without the secrets (forks, local builds
+  without `ANDROID_KEYSTORE`) get a throwaway key made at build time, and
+  can't update a release install.
 
 ### Phone remote
 

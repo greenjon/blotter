@@ -166,7 +166,23 @@ jobs:
           export CC_aarch64_linux_android=$TC/aarch64-linux-android26-clang
           export AR_aarch64_linux_android=$TC/llvm-ar
           cargo clippy -p blotter --lib --locked --target aarch64-linux-android --no-default-features -- -D warnings
+      # The release key, from secrets (as for spazradio), so every build
+      # installs over the last. Without the secrets (forks), a throwaway key.
+      - name: Signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "ANDROID_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No signing key secret: the APK has a throwaway key"
+          fi
       - name: Build APK
+        env:
+          ANDROID_KEYSTORE_PASS: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
           export ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME
           packaging/android/build-apk.sh dist arm64-v8a x86_64
