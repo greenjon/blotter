@@ -199,8 +199,8 @@ blotter         the binary: windows, event loop, mode selection
   `packaging/macos/package.py` copies the plugins and the libraries their
   load commands name into `Blotter.app/Contents/Frameworks`, rewrites the
   paths to `@rpath`, and checks that nothing points at the installed
-  framework. Blotter finds the plugins in `../Frameworks/gstreamer-1.0`.
-  CI moves the installed framework away and smoke-tests the app, and the
+  framework. The plugins go in `Contents/PlugIns`, since codesign rejects
+  plain folders inside `Frameworks`. CI moves the installed framework away and smoke-tests the app, and the
   Intel half under Rosetta.
 - The app is ad-hoc signed only (Apple Silicon runs nothing unsigned).
   Signing with a Developer ID and notarizing needs a paid Apple developer

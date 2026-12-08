@@ -124,8 +124,10 @@ def main() -> int:
         shutil.rmtree(app)
     contents = app / "Contents"
     macos, frameworks, resources = contents / "MacOS", contents / "Frameworks", contents / "Resources"
-    plugin_dir = frameworks / "gstreamer-1.0"
-    for d in (macos, plugin_dir, resources):
+    # Directly in PlugIns: codesign takes any folder inside Frameworks
+    # for a malformed bundle.
+    plugin_dir = contents / "PlugIns"
+    for d in (macos, frameworks, plugin_dir, resources):
         d.mkdir(parents=True)
 
     # (bundled copy, original, rpath to set)
@@ -143,7 +145,7 @@ def main() -> int:
     for name in PLUGINS:
         src = root / "lib" / "gstreamer-1.0" / f"libgst{name}.dylib"
         if src.is_file():
-            add(src, plugin_dir / src.name, "@loader_path/..")
+            add(src, plugin_dir / src.name, "@loader_path/../Frameworks")
         else:
             missing.append(src.name)
     if missing:

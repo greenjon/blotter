@@ -202,14 +202,11 @@ fn app_window(title: &str) -> winit::window::WindowAttributes {
 /// environment.
 fn use_bundled_gstreamer() -> Option<PathBuf> {
     let dir = std::env::current_exe().ok()?.parent()?.to_owned();
-    // Next to the executable (Windows), or in the app's Frameworks folder
+    // Next to the executable (Windows), or in the app's PlugIns folder
     // (macOS: Blotter.app/Contents/MacOS/blotter).
-    let plugins = [
-        dir.join("gstreamer-1.0"),
-        dir.join("../Frameworks/gstreamer-1.0"),
-    ]
-    .into_iter()
-    .find(|p| p.is_dir())?;
+    let plugins = [dir.join("gstreamer-1.0"), dir.join("../PlugIns")]
+        .into_iter()
+        .find(|p| p.is_dir())?;
     let scanner = dir.join(format!(
         "gst-plugin-scanner{}",
         std::env::consts::EXE_SUFFIX
