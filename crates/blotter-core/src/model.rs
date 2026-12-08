@@ -22,6 +22,9 @@ pub enum Source {
     Grid,
     /// A PipeWire video source (Linux), identified by its `node.name`.
     PipeWire { node: String },
+    /// A camera (Android): built in, or a USB webcam or capture card,
+    /// identified by Android's camera id.
+    Camera { id: String },
     /// One colour, as sRGB bytes.
     Solid { color: [u8; 3] },
     /// A still image file (PNG, JPEG, WebP or BMP).
@@ -37,7 +40,7 @@ pub enum Source {
 }
 
 impl Source {
-    /// Live sources (PipeWire, files) can be missing or drop out; the
+    /// Live sources (PipeWire, cameras, files) can be missing or drop out; the
     /// built-in ones are always there.
     pub fn can_be_lost(&self) -> bool {
         !matches!(self, Self::TestPattern | Self::Grid | Self::Solid { .. })

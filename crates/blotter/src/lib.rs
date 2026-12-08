@@ -162,6 +162,7 @@ fn source_status(
             }
             InputKey::PipeWire(node.clone())
         }
+        Source::Camera { id } => InputKey::Camera(id.clone()),
         Source::Image { path } => InputKey::Image(path.clone()),
         Source::Video { path, .. } => InputKey::Video(path.clone()),
         _ => return SourceStatus::Live,
@@ -275,6 +276,9 @@ struct Running {
     /// background, or the file picker is up). The output keeps going.
     #[cfg(target_os = "android")]
     background: bool,
+    /// Android: the camera permission has been asked for this run.
+    #[cfg(target_os = "android")]
+    asked_camera: bool,
     output: Option<Output>,
     editor_window: GlWindow,
     egui: egui_glow::EguiGlow,
@@ -291,6 +295,9 @@ struct Running {
     wanted: BTreeSet<String>,
     wanted_images: WantedFiles,
     wanted_videos: WantedVideos,
+    /// Cameras the inputs were last asked to stream, and whether Blotter
+    /// could use cameras then.
+    wanted_cameras: (BTreeSet<String>, bool),
     /// Live sources (by `source_key`) that are lost.
     lost: BTreeSet<String>,
     /// Starts at login (`None`: unsupported). Checked once, not per frame.
@@ -447,6 +454,8 @@ impl App {
             display_generation: 0,
             #[cfg(target_os = "android")]
             background: false,
+            #[cfg(target_os = "android")]
+            asked_camera: false,
             editor_window,
             egui,
             renderer,
@@ -461,6 +470,7 @@ impl App {
             wanted: BTreeSet::new(),
             wanted_images: WantedFiles::new(),
             wanted_videos: WantedVideos::new(),
+            wanted_cameras: (BTreeSet::new(), false),
             lost: BTreeSet::new(),
             autostart: autostart::enabled(),
             frames_drawn: 0,
@@ -791,6 +801,7 @@ impl Running {
             return;
         }
         self.background = false;
+        android::forget_camera_permission();
         // The output paces frames when there is one; else the editor does.
         let editor_vsync = self.display_output.is_none();
         self.gl.set_vsync(&self.editor_window, editor_vsync);
@@ -1275,6 +1286,22 @@ impl Running {
         found.map(|s| s.id)
     }
 
+    /// Whether Blotter may use cameras. On Android, asks once per run (the
+    /// first time a camera is shown) if not yet allowed.
+    fn camera_permitted(&mut self) -> bool {
+        #[cfg(target_os = "android")]
+        {
+            if android::camera_permitted() {
+                return true;
+            }
+            if !self.asked_camera {
+                self.asked_camera = true;
+                android::request_camera_permission();
+            }
+        }
+        false
+    }
+
     /// Uploads new video frames and starts or stops streams to match the project.
     fn update_inputs(&mut self) {
         let wanted: BTreeSet<String> = self
@@ -1287,6 +1314,18 @@ impl Running {
         if wanted != self.wanted {
             self.inputs.set_pipewire_wanted(wanted.clone());
             self.wanted = wanted;
+        }
+        let cameras: BTreeSet<String> = self
+            .shown_sources()
+            .filter_map(|s| match s {
+                Source::Camera { id } => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        let permitted = !cameras.is_empty() && self.camera_permitted();
+        if (&cameras, permitted) != (&self.wanted_cameras.0, self.wanted_cameras.1) {
+            self.inputs.set_cameras_wanted(cameras.clone(), permitted);
+            self.wanted_cameras = (cameras, permitted);
         }
 
         let project_dir = self.project_path.as_deref().and_then(Path::parent);
@@ -1326,6 +1365,7 @@ impl Running {
         for (input, frame) in self.inputs.take_frames() {
             let source = match input {
                 InputKey::PipeWire(node) => Source::PipeWire { node },
+                InputKey::Camera(id) => Source::Camera { id },
                 InputKey::Image(path) => Source::Image { path },
                 InputKey::Video(path) => Source::Video {
                     path,
@@ -1453,6 +1493,15 @@ impl Running {
                 description: s.description,
             })
             .collect();
+        let cameras: Vec<SourceChoice> = self
+            .inputs
+            .camera_sources()
+            .into_iter()
+            .map(|s| SourceChoice {
+                name: s.name,
+                description: s.description,
+            })
+            .collect();
         let project_name = self.project_name();
         let midi_ports = self.midi.as_ref().map(Midi::ports).unwrap_or_default();
         #[cfg(target_os = "android")]
@@ -1480,6 +1529,7 @@ impl Running {
             can_redo: self.history.can_redo(),
             status: &self.status,
             pipewire_sources: &sources,
+            camera_sources: &cameras,
             monitors: &monitor_names,
             output_monitor: self.output.as_ref().map(|o| o.monitor),
             output_size,

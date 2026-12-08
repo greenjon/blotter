@@ -93,7 +93,11 @@ sources, scenes, OSC and the phone remote work as on the desktop, and it
 resumes the last session. The output keeps going while Blotter is in the
 background or the file picker is open, and so do OSC and the phone remote
 while a second display is connected. Back closes menus and prompts, as
-Escape does on the desktop. Not yet: live inputs.
+Escape does on the desktop. Cameras are live inputs: the built-in ones,
+and USB webcams and HDMI capture cards on devices that support them
+(mostly Android 14 and later). Blotter asks for the camera permission the
+first time a camera is shown. Android may stop cameras while Blotter is in
+the background; they come back by themselves.
 
 ## Show control
 

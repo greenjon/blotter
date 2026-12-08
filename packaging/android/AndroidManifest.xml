@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The activity is NativeActivity with a little Java on top
-     (BlotterActivity: the second-display output); it loads libblotter.so
+     (BlotterActivity: the second-display output, the file picker and
+     permissions); it loads libblotter.so
      and calls android_main. VERSION_CODE and VERSION_NAME are filled in by
      build-apk.sh. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
@@ -11,6 +12,9 @@
   <uses-feature android:glEsVersion="0x00030000" android:required="true"/>
   <!-- OSC and the phone remote listen on the network. -->
   <uses-permission android:name="android.permission.INTERNET"/>
+  <!-- Cameras as live inputs: asked for the first time one is shown. -->
+  <uses-permission android:name="android.permission.CAMERA"/>
+  <uses-feature android:name="android.hardware.camera.any" android:required="false"/>
   <application
       android:label="Blotter"
       android:hasCode="true"

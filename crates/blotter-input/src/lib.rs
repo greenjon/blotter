@@ -1,19 +1,23 @@
 //! Video inputs. Each backend runs on its own thread and hands the newest
 //! frame to the render thread through [`Inputs`].
 //!
-//! Backends: PipeWire (Linux), still images, and video files (GStreamer,
-//! with the `video` feature; Android's own decoders on Android). Planned:
-//! Syphon, Spout, NDI.
+//! Backends: PipeWire (Linux), cameras (Android), still images, and video
+//! files (GStreamer, with the `video` feature; Android's own decoders on
+//! Android). Planned: Syphon, Spout, NDI.
 //!
 //! Frames are copied into CPU memory for now. Zero-copy GPU import (DMA-BUF,
 //! IOSurface, D3D11 shared handles) will be added per platform.
 
+#[cfg(target_os = "android")]
+mod camera_android;
 mod images;
 #[cfg(target_os = "linux")]
 mod pipewire;
 mod video;
 #[cfg(target_os = "android")]
 mod video_android;
+#[cfg(target_os = "android")]
+mod yuv;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -98,6 +102,8 @@ pub struct SourceInfo {
 pub enum InputKey {
     /// A PipeWire node, by `node.name`.
     PipeWire(String),
+    /// An Android camera, by its id.
+    Camera(String),
     /// An image file, by the path stored in the project.
     Image(PathBuf),
     /// A video file, by the path stored in the project.
@@ -107,6 +113,7 @@ pub enum InputKey {
 #[derive(Default)]
 struct State {
     pipewire_sources: Vec<SourceInfo>,
+    camera_sources: Vec<SourceInfo>,
     /// Connected to the PipeWire daemon.
     pipewire_running: bool,
     frames: HashMap<InputKey, VideoFrame>,
@@ -158,6 +165,16 @@ impl Shared {
         (self.wake)();
     }
 
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub(crate) fn set_camera_sources(&self, sources: Vec<SourceInfo>) {
+        let mut state = self.lock();
+        if state.camera_sources != sources {
+            state.camera_sources = sources;
+            drop(state);
+            (self.wake)();
+        }
+    }
+
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn set_pipewire_sources(&self, mut sources: Vec<SourceInfo>) {
         sources.sort();
@@ -173,6 +190,8 @@ pub struct Inputs {
     videos: video::Players,
     #[cfg(target_os = "linux")]
     pipewire: Option<pipewire::Backend>,
+    #[cfg(target_os = "android")]
+    cameras: camera_android::Cameras,
 }
 
 impl Inputs {
@@ -194,6 +213,8 @@ impl Inputs {
         Self {
             images: images::Loader::start(shared.clone()),
             videos: video::Players::start(shared.clone()),
+            #[cfg(target_os = "android")]
+            cameras: camera_android::Cameras::start(shared.clone()),
             shared,
             #[cfg(target_os = "linux")]
             pipewire,
@@ -221,6 +242,27 @@ impl Inputs {
         }
         #[cfg(not(target_os = "linux"))]
         let _ = names;
+    }
+
+    /// Cameras that can be selected: Android only, else empty.
+    pub fn camera_sources(&self) -> Vec<SourceInfo> {
+        self.shared.lock().camera_sources.clone()
+    }
+
+    /// Sets which cameras to stream (by id), and whether Blotter may use
+    /// cameras (Android's permission). Other platforms have no cameras of
+    /// their own: there, live video comes through PipeWire.
+    pub fn set_cameras_wanted(&self, ids: BTreeSet<String>, permitted: bool) {
+        #[cfg(target_os = "android")]
+        self.cameras.set_wanted(ids, permitted);
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = permitted;
+            for id in ids {
+                let why = "cameras are only on Android; elsewhere, use PipeWire".to_owned();
+                self.shared.set_error(&InputKey::Camera(id), Some(why));
+            }
+        }
     }
 
     /// Sets which images to load. Each is delivered once as a frame, and

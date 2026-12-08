@@ -414,7 +414,19 @@ blotter         the binary: windows, event loop, mode selection
   several HD videos at once turn out too slow.
 - Back works as Escape: it closes menus and prompts. With nothing open it
   does nothing, rather than leaving the app mid-show; Home leaves.
-- Not yet: MIDI (low priority on Android).
+- Cameras are a source of their own (`Source::Camera { id }`), not
+  PipeWire under another name: the id is Android's camera id. The NDK
+  camera API streams into an `ImageReader`, polled for the newest frame
+  and converted like video frames. External (UVC) cameras come through the
+  same API on devices that support them, which covers USB webcams and HDMI
+  capture cards. No rotation is applied: on a tablet in landscape, cameras
+  mostly are already, and the input region can fix the rest.
+- The camera permission is asked the first time a camera is shown, once
+  per run; the answer is checked again after the prompt and on coming back
+  from the background (the user may have changed it in the settings).
+- Not yet: MIDI (low priority on Android), screen capture of other apps
+  (Android asks consent every time it starts, which doesn't suit an
+  unattended show), NDI.
 - Test builds are signed with a throwaway key made at build time, so an
   update needs uninstalling the previous one. A release key comes with a
   real release.

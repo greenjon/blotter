@@ -1,10 +1,12 @@
 package io.github.greenjon.blotter;
 
+import android.Manifest;
 import android.app.NativeActivity;
 import android.app.Presentation;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.hardware.display.DisplayManager;
 import android.net.Uri;
@@ -54,6 +56,7 @@ public class BlotterActivity extends NativeActivity {
     private static final int VIDEO = 3;
     /** Added to a request to make its activity request code. */
     private static final int REQUEST_BASE = 0x3b10;
+    private static final int CAMERA_REQUEST = 0x3b20;
 
     private DisplayManager displays;
     private Output output;
@@ -251,6 +254,24 @@ public class BlotterActivity extends NativeActivity {
         return -1;
     }
 
+    /** For the native side: whether Blotter may use cameras. */
+    public boolean hasCameraPermission() {
+        return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** For the native side: shows Android's prompt to allow the camera. */
+    public void requestCameraPermission() {
+        runOnUiThread(() -> requestPermissions(new String[] {Manifest.permission.CAMERA}, CAMERA_REQUEST));
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(code, permissions, results);
+        if (code == CAMERA_REQUEST) {
+            nativePermissionsChanged();
+        }
+    }
+
     /** For the native side: a content URI's file name, or null. */
     public String uriName(String uri) {
         return displayName(Uri.parse(uri));
@@ -306,4 +327,7 @@ public class BlotterActivity extends NativeActivity {
 
     /** A picker request finished: a path or URI, or null if cancelled or failed. */
     static native void nativeFileChosen(int request, String path, String error);
+
+    /** A permission prompt was answered. */
+    static native void nativePermissionsChanged();
 }

@@ -94,7 +94,8 @@ pub enum MediaKind {
 
 /// A selectable live video source.
 pub struct SourceChoice {
-    /// Identifier stored in the project (PipeWire: `node.name`).
+    /// Identifier stored in the project (PipeWire: `node.name`; cameras:
+    /// Android's camera id).
     pub name: String,
     pub description: String,
 }
@@ -106,6 +107,8 @@ pub struct EditorInfo<'a> {
     /// Shown at the bottom of the side panel, e.g. the GL version.
     pub status: &'a str,
     pub pipewire_sources: &'a [SourceChoice],
+    /// Cameras (Android).
+    pub camera_sources: &'a [SourceChoice],
     /// Names of the connected monitors, by index.
     pub monitors: &'a [String],
     /// The monitor the output window is open on, if it is open.
@@ -2408,6 +2411,10 @@ fn source_picker(
             Some(c) => c.description.clone(),
             None => format!("{node} (not running)"),
         },
+        Source::Camera { id } => match info.camera_sources.iter().find(|c| &c.name == id) {
+            Some(c) => c.description.clone(),
+            None => format!("Camera {id} (not connected)"),
+        },
     };
     let mut chosen = None;
     let combo = egui::ComboBox::new((id, main), if main { "Source" } else { "Instead" })
@@ -2452,6 +2459,19 @@ fn source_picker(
                     .selectable_label(*current == source, &c.description)
                     .on_hover_text(&c.name);
                 if r.clicked() {
+                    chosen = Some(source);
+                }
+            }
+            if !info.camera_sources.is_empty() {
+                ui.separator();
+                ui.weak("Cameras");
+            }
+            for c in info.camera_sources {
+                let source = Source::Camera { id: c.name.clone() };
+                if ui
+                    .selectable_label(*current == source, &c.description)
+                    .clicked()
+                {
                     chosen = Some(source);
                 }
             }

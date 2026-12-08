@@ -423,3 +423,66 @@ unsafe fn delete_local(env: *mut JNIEnv, object: jobject) {
         }
     }
 }
+
+// Camera permission
+
+/// Whether Blotter may use cameras, as last asked; None to ask again.
+static CAMERA_PERMITTED: Mutex<Option<bool>> = Mutex::new(None);
+
+/// Whether Blotter may use cameras. Asks Android only after a change may
+/// have happened (the permission prompt, or a visit to the settings).
+pub fn camera_permitted() -> bool {
+    let mut cached = CAMERA_PERMITTED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ok) = *cached {
+        return ok;
+    }
+    let ok = with_activity(|env, activity| {
+        // SAFETY: a valid env and activity, as `with_activity` promises.
+        unsafe {
+            call(env, activity, c"hasCameraPermission", c"()Z", &[], |f| {
+                f.CallBooleanMethodA
+            })
+        }
+    })
+    .is_some_and(|b| b != 0);
+    *cached = Some(ok);
+    ok
+}
+
+/// Forgets the answer: the user may have changed it in Android's settings.
+pub fn forget_camera_permission() {
+    *CAMERA_PERMITTED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// Shows Android's prompt to allow the camera.
+pub fn request_camera_permission() {
+    log::info!("asking for the camera permission");
+    let shown = with_activity(|env, activity| {
+        // SAFETY: a valid env and activity, as `with_activity` promises.
+        unsafe {
+            call(
+                env,
+                activity,
+                c"requestCameraPermission",
+                c"()V",
+                &[],
+                |f| f.CallVoidMethodA,
+            )
+        }
+    });
+    if shown.is_none() {
+        log::error!("could not ask for the camera permission");
+    }
+}
+
+/// `BlotterActivity.nativePermissionsChanged()`: the prompt was answered.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_greenjon_blotter_BlotterActivity_nativePermissionsChanged(
+    _env: *mut JNIEnv,
+    _class: jclass,
+) {
+    forget_camera_permission();
+    if let Some(wake) = &slot().wake {
+        wake();
+    }
+}
