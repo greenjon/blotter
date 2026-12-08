@@ -1289,7 +1289,8 @@ impl Running {
     }
 
     /// Whether Blotter may use cameras. On Android, asks once per run (the
-    /// first time a camera is shown) if not yet allowed.
+    /// first time a camera is shown) if not yet allowed. Elsewhere the
+    /// system asks by itself when a camera is opened (macOS), or doesn't.
     fn camera_permitted(&mut self) -> bool {
         #[cfg(target_os = "android")]
         {
@@ -1300,8 +1301,10 @@ impl Running {
                 self.asked_camera = true;
                 android::request_camera_permission();
             }
+            false
         }
-        false
+        #[cfg(not(target_os = "android"))]
+        true
     }
 
     /// Uploads new video frames and starts or stops streams to match the project.
@@ -1684,8 +1687,9 @@ impl Running {
         self.gl.make_current(&self.editor_window);
     }
 
-    /// Every image and video the project uses has a picture or has failed,
-    /// so the smoke test judges the real picture, not the placeholder.
+    /// Every image, video and camera the project uses has a picture or has
+    /// failed, so the smoke test judges the real picture, not the
+    /// placeholder.
     fn files_ready(&self) -> bool {
         let images = self
             .wanted_images
@@ -1695,10 +1699,12 @@ impl Running {
             path: path.clone(),
             playback: Default::default(),
         });
-        images.chain(videos).all(|source| {
+        let cameras = (self.wanted_cameras.0.iter()).map(|id| Source::Camera { id: id.clone() });
+        images.chain(videos).chain(cameras).all(|source| {
             let input = match &source {
                 Source::Image { path } => InputKey::Image(path.clone()),
                 Source::Video { path, .. } => InputKey::Video(path.clone()),
+                Source::Camera { id } => InputKey::Camera(id.clone()),
                 _ => return true,
             };
             source_key(&source).is_some_and(|k| self.renderer.has_source(&k))

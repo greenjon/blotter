@@ -3,7 +3,8 @@
 Projection mapping for Linux, macOS and Windows, with an early Android build.
 
 Blotter maps video onto physical surfaces. Each surface shows an image, a
-video file, a live PipeWire source (Linux) or a built-in pattern, and you
+video file, a camera or capture card (PipeWire on Linux), or a built-in
+pattern, and you
 warp it to fit with corners, a mesh and masks. Scenes, MIDI and OSC control
 make it playable live; autosave, crash restart and source fallbacks make it
 run unattended. It does mapping only, with no effects or generative
@@ -64,6 +65,13 @@ gst-launch-1.0 videotestsrc is-live=true ! video/x-raw,format=BGRx,width=1280,he
 ```
 
 Then choose "test-bars" as a surface's source in the editor.
+
+On Windows and macOS, cameras and capture cards (and virtual cameras such
+as OBS's) are listed under "Cameras" in a surface's source menu. macOS asks
+for permission the first time one is opened; if it was refused, allow
+Blotter in System Settings → Privacy & Security → Camera. With
+`BLOTTER_TEST_CAMERA=1` set, a synthetic "Test camera" is offered on every
+platform, so you can try camera sources without opening a real one.
 
 Blotter autosaves continuously. Launched with no arguments, it resumes the
 last session, unsaved changes included, and reopens the output on the same
@@ -146,15 +154,16 @@ A dot by each surface shows whether its source is live (green), starting
 (amber) or lost (red, with the reason on hover). "When lost" under the
 source chooses what the surface shows meanwhile: the last picture, black,
 or another source such as a logo image. Blotter reconnects by itself:
-PipeWire sources come back when they reappear (or when PipeWire restarts),
-and files that failed are tried again every 10 seconds.
+PipeWire sources and cameras come back when they reappear (or when
+PipeWire restarts), and files and cameras that failed are tried again
+every 10 seconds.
 
 ## Layout
 
 | Crate | Role |
 |---|---|
 | `blotter-core` | Project model and commands (undo/redo, serializable) |
-| `blotter-input` | Video inputs on background threads (PipeWire today) |
+| `blotter-input` | Video inputs on background threads: PipeWire, cameras, images, video files |
 | `blotter-render` | OpenGL 3.3 / GLES 3.0 renderer |
 | `blotter-ui` | egui editor; emits commands, never touches GL |
 | `blotter` | The executable: windows, GL context, event loop |

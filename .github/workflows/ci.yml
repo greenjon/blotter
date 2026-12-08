@@ -90,6 +90,9 @@ jobs:
             target/debug/blotter --smoke-frames 5 --project ci/scenes-test.blotter --scene Red --dump-frame frames/scenes.png
           xvfb-run -a -s "-screen 0 1280x1024x24" \
             target/debug/blotter --smoke-frames 5 --gles --project ci/scenes-test.blotter --scene 3 --dump-frame frames/scenes-gles.png
+          # The synthetic test camera: no real camera is ever opened.
+          BLOTTER_TEST_CAMERA=1 xvfb-run -a -s "-screen 0 1280x1024x24" \
+            target/debug/blotter --smoke-frames 5 --project ci/camera-test.blotter --dump-frame frames/camera.png
 
       - name: Smoke test (Linux, PipeWire input)
         if: runner.os == 'Linux'
@@ -266,8 +269,11 @@ jobs:
         run: |
           sudo mv /Library/Frameworks/GStreamer.framework /Library/Frameworks/GStreamer.framework.off
           app=dist/app/Blotter.app/Contents/MacOS/blotter
+          # The synthetic test camera for the camera test: no real camera
+          # is opened.
+          export BLOTTER_TEST_CAMERA=1
           mkdir -p frames
-          for test in "" mesh masks input layers images video video-mp4 playback lost scenes; do
+          for test in "" mesh masks input layers images video video-mp4 playback lost scenes camera; do
             args=()
             [ -n "$test" ] && args=(--project "ci/$test-test.blotter")
             [ "$test" = scenes ] && args+=(--scene Red)
@@ -382,8 +388,11 @@ jobs:
           cp -r "dist/$PACKAGE" smoke
           cp mesa/x64/*.dll smoke/
           export PATH="$(echo "$PATH" | tr ':' '\n' | grep -vi gstreamer | paste -sd:)"
+          # The synthetic test camera for the camera test: no real camera
+          # is opened.
+          export BLOTTER_TEST_CAMERA=1
           mkdir -p frames
-          for test in "" mesh masks input layers images video video-mp4 playback lost scenes; do
+          for test in "" mesh masks input layers images video video-mp4 playback lost scenes camera; do
             project=()
             [ -n "$test" ] && project=(--project "ci/$test-test.blotter")
             smoke/blotter.exe --smoke-frames 5 "${project[@]}" --dump-frame "frames/${test:-core}.png"

@@ -503,11 +503,33 @@ blotter         the binary: windows, event loop, mode selection
   (`EGL_EXT_image_dma_buf_import`) comes next; the copy path remains as the
   fallback.
 
+### Cameras on Windows and macOS (implemented)
+
+- Through GStreamer, which the packages already bundle: its device monitor
+  lists `Video/Source` devices (Media Foundation on Windows, AVFoundation
+  on macOS, virtual cameras included), and each camera a project shows
+  gets a pipeline of the device's own source, `videoconvert` and an
+  appsink, like video files. The extra plugins are `mediafoundation` and
+  `applemedia`.
+- Cameras use the existing `Source::Camera { id }`. The id is the device
+  path (Windows) or AVFoundation's unique id (macOS), which survive
+  replugging and restarts; the name is the fallback.
+- The list is read every 2 s. A camera that is unplugged shows "not
+  connected" and opens again when it is back; one that fails is retried
+  every 10 s.
+- On Linux this backend lists nothing: cameras come through PipeWire, and
+  Blotter never enumerates the machine's cameras itself.
+- macOS needs `NSCameraUsageDescription` in Info.plist (without it the app
+  is killed when it opens a camera) and asks the user itself.
+- **Testing without cameras:** `BLOTTER_TEST_CAMERA=1` adds a synthetic
+  "test" camera (`videotestsrc`) on every platform. CI smoke-tests
+  `ci/camera-test.blotter` with it on Linux, and on the packaged Windows
+  and macOS builds. Real cameras are tested by hand.
+
 ## Other dependencies (planned)
 
 | Need | Choice |
 |---|---|
 | Syphon | Syphon framework built from source, called via `objc2` |
 | Spout | Small C shim over SpoutLibrary, called via FFI |
-| NDI | NDI SDK (C), via FFI. The SDK ships x86_64, aarch64 and universal macOS binaries |
-| Video files | FFmpeg (`ffmpeg-next`) with hardware decode |
+| NDI | On hold. The NDI SDK is proprietary: check its licence against the GPL first (likely route: load a runtime the user installs, never bundle it) |

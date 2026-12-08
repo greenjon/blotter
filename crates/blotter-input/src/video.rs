@@ -51,7 +51,7 @@ impl Players {
 }
 
 #[cfg(all(feature = "video", not(target_os = "android")))]
-mod imp {
+pub(crate) mod imp {
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
     use std::sync::mpsc;
@@ -332,16 +332,8 @@ mod imp {
             if convert.has_property("n-threads") {
                 convert.set_property("n-threads", 0u32); // one per core
             }
-            let caps = gst_video::VideoCapsBuilder::new()
-                .format_list([
-                    gst_video::VideoFormat::Rgba,
-                    gst_video::VideoFormat::Bgra,
-                    gst_video::VideoFormat::Rgbx,
-                    gst_video::VideoFormat::Bgrx,
-                ])
-                .build();
             let sink = gst_app::AppSink::builder()
-                .caps(&caps)
+                .caps(&rgba_caps())
                 .max_buffers(1)
                 .drop(true)
                 .sync(true)
@@ -504,13 +496,25 @@ mod imp {
         }
     }
 
-    fn make(factory: &str) -> Result<gst::Element, String> {
+    /// The frame formats Blotter takes: the RGBA family, 4 bytes a pixel.
+    pub(crate) fn rgba_caps() -> gst::Caps {
+        gst_video::VideoCapsBuilder::new()
+            .format_list([
+                gst_video::VideoFormat::Rgba,
+                gst_video::VideoFormat::Bgra,
+                gst_video::VideoFormat::Rgbx,
+                gst_video::VideoFormat::Bgrx,
+            ])
+            .build()
+    }
+
+    pub(crate) fn make(factory: &str) -> Result<gst::Element, String> {
         gst::ElementFactory::make(factory)
             .build()
             .map_err(|_| format!("GStreamer element {factory} is missing (install its plugins)"))
     }
 
-    fn to_frame(sample: &gst::Sample) -> Option<VideoFrame> {
+    pub(crate) fn to_frame(sample: &gst::Sample) -> Option<VideoFrame> {
         let buffer = sample.buffer()?;
         let info = gst_video::VideoInfo::from_caps(sample.caps()?).ok()?;
         let format = match info.format() {

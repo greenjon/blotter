@@ -20,8 +20,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-# The plugins video playback needs (lib/gstreamer-1.0/libgst<name>.dylib).
-# Keep in step with packaging/windows/package.py.
+# The plugins video playback and cameras need
+# (lib/gstreamer-1.0/libgst<name>.dylib). Keep in step with
+# packaging/windows/package.py, apart from the camera plugin.
 PLUGINS = [
     "coreelements",  # filesrc, queue, ...
     "typefindfunctions",  # file type detection
@@ -33,6 +34,8 @@ PLUGINS = [
     "videoparsersbad",  # h264parse, h265parse, ...
     "libav",  # FFmpeg decoders: H.264, HEVC, ProRes, VP8/9, ...
     "vpx",  # VP8 / VP9
+    "applemedia",  # cameras and capture cards (avfvideosrc)
+    "videotestsrc",  # the test camera, for smoke tests
 ]
 
 HERE = Path(__file__).resolve().parent
@@ -198,6 +201,8 @@ def main() -> int:
         "NSHighResolutionCapable": True,
         "LSApplicationCategoryType": "public.app-category.video",
         "NSLocalNetworkUsageDescription": "Blotter listens for OSC and the phone remote on the local network.",
+        # Without it, macOS ends the app when it opens a camera.
+        "NSCameraUsageDescription": "Blotter shows cameras and capture cards on the surfaces you map.",
         "NSHumanReadableCopyright": "GPL-3.0-or-later",
     }
     if icon:

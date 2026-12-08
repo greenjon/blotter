@@ -95,7 +95,7 @@ pub enum MediaKind {
 /// A selectable live video source.
 pub struct SourceChoice {
     /// Identifier stored in the project (PipeWire: `node.name`; cameras:
-    /// Android's camera id).
+    /// the platform's camera id).
     pub name: String,
     pub description: String,
 }
@@ -107,7 +107,7 @@ pub struct EditorInfo<'a> {
     /// Shown at the bottom of the side panel, e.g. the GL version.
     pub status: &'a str,
     pub pipewire_sources: &'a [SourceChoice],
-    /// Cameras (Android).
+    /// Cameras and capture cards (Android, Windows, macOS).
     pub camera_sources: &'a [SourceChoice],
     /// Names of the connected monitors, by index.
     pub monitors: &'a [String],

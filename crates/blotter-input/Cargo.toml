@@ -1,6 +1,6 @@
 [package]
 name = "blotter-input"
-description = "Blotter video inputs (PipeWire, and later Syphon, Spout, NDI, files)"
+description = "Blotter video inputs (PipeWire, cameras, images, video files; later Syphon, Spout, NDI)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

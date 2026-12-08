@@ -22,8 +22,9 @@ pub enum Source {
     Grid,
     /// A PipeWire video source (Linux), identified by its `node.name`.
     PipeWire { node: String },
-    /// A camera (Android): built in, or a USB webcam or capture card,
-    /// identified by Android's camera id.
+    /// A camera, built in or a USB webcam or capture card (Android,
+    /// Windows, macOS), identified by the id the platform gives it. On
+    /// Linux, cameras are PipeWire sources instead.
     Camera { id: String },
     /// One colour, as sRGB bytes.
     Solid { color: [u8; 3] },

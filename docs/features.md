@@ -41,7 +41,8 @@ and camera-based auto-calibration.
 6. ✅ **Built-in sources.** Solid colour, image, looping video file, and the
    test pattern. Images (PNG, JPEG, WebP, BMP) reload when the file
    changes. Media files are found next to the project file if it moved.
-   Video files loop seamlessly, through GStreamer (not yet on Windows).
+   Video files loop seamlessly, through GStreamer (Android's own decoders
+   on Android).
    A fast HAP decoder is planned for VJ-style content.
 7. ✅ **Colour per surface.** Brightness, contrast, saturation, gamma and tint.
 8. ✅ **Editing aids.** Snapping, arrow-key nudging with a fine mode, editor
@@ -73,7 +74,11 @@ and camera-based auto-calibration.
 
 ## Milestone 3: inputs everywhere
 
-- Syphon (macOS), Spout (Windows), NDI (all platforms)
+- ✅ Cameras and capture cards on Windows and macOS, through GStreamer
+  (on Linux they come through PipeWire)
+- Syphon (macOS), Spout (Windows)
+- NDI (all platforms), on hold until its SDK licence is checked against
+  the GPL
 - Zero-copy GPU import (DMA-BUF on Linux, IOSurface on macOS, D3D11 shared
   textures on Windows), keeping the copy path as a fallback
 - Android build (started: the editor, built-in sources, the output on a

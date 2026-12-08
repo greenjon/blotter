@@ -29,6 +29,8 @@ PLUGINS = [
     "videoparsersbad",  # h264parse, h265parse, ...
     "libav",  # FFmpeg decoders: H.264, HEVC, ProRes, VP8/9, ...
     "vpx",  # VP8 / VP9
+    "mediafoundation",  # cameras and capture cards (mfvideosrc)
+    "videotestsrc",  # the test camera, for smoke tests
 ]
 
 # Microsoft's C++ runtime, which may be shipped next to the app.
