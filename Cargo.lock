@@ -277,7 +277,7 @@ dependencies = [
 
 [[package]]
 name = "blotter"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "android_logger",
  "blotter-core",
@@ -306,7 +306,7 @@ dependencies = [
 
 [[package]]
 name = "blotter-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -314,7 +314,7 @@ dependencies = [
 
 [[package]]
 name = "blotter-input"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "gstreamer",
  "gstreamer-app",
@@ -328,7 +328,7 @@ dependencies = [
 
 [[package]]
 name = "blotter-render"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "blotter-core",
  "glow",
@@ -337,7 +337,7 @@ dependencies = [
 
 [[package]]
 name = "blotter-ui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "blotter-core",
  "egui",
