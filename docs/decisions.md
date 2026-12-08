@@ -18,7 +18,7 @@ edit its entry and say why.
 |---|---|---|
 | Linux x86_64 | Required | Primary development platform |
 | Linux arm64 | Required | Including Raspberry Pi 4/5-class GPUs |
-| macOS arm64 | Wanted | |
+| macOS arm64 | Wanted | Built as a universal app, so Intel Macs too |
 | Windows x86_64 | Wanted | |
 | Android | Nice to have | Same binary as desktop, as renderer and/or remote controller |
 
@@ -192,6 +192,20 @@ blotter         the binary: windows, event loop, mode selection
   an installed GStreamer is neither needed nor mixed in. CI smoke-tests
   the package itself on Mesa's software OpenGL, and `v*` tags attach it
   to a draft release.
+- **macOS app:** the same idea. CI installs the official universal
+  GStreamer framework (not Homebrew's, whose libraries point into
+  `/opt/homebrew`), builds Blotter for Apple Silicon and Intel and joins
+  them with `lipo` into one universal binary, one download for every Mac.
+  `packaging/macos/package.py` copies the plugins and the libraries their
+  load commands name into `Blotter.app/Contents/Frameworks`, rewrites the
+  paths to `@rpath`, and checks that nothing points at the installed
+  framework. Blotter finds the plugins in `../Frameworks/gstreamer-1.0`.
+  CI moves the installed framework away and smoke-tests the app, and the
+  Intel half under Rosetta.
+- The app is ad-hoc signed only (Apple Silicon runs nothing unsigned).
+  Signing with a Developer ID and notarizing needs a paid Apple developer
+  account; until then macOS asks before the first launch. Adding it later
+  is a CI step with the certificate in GitHub secrets.
 - Planned: a pure-Rust HAP decoder that uploads DXT frames directly
   (`EXT_texture_compression_s3tc`), for the VJ format with almost no CPU
   cost.

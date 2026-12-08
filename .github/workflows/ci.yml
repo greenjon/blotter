@@ -20,7 +20,6 @@ jobs:
         include:
           - { name: Linux x86_64, os: ubuntu-24.04 }
           - { name: Linux arm64, os: ubuntu-24.04-arm }
-          - { name: macOS arm64, os: macos-latest }
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -37,10 +36,6 @@ jobs:
             libpipewire-0.3-dev libasound2-dev libclang-dev clang \
             pipewire wireplumber dbus gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-pipewire \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-libav
-
-      - name: Install macOS packages
-        if: runner.os == 'macOS'
-        run: brew install gstreamer pkgconf
 
       - name: Format
         if: matrix.os == 'ubuntu-24.04'
@@ -104,22 +99,6 @@ jobs:
           mkdir -p frames
           dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" \
             ci/pipewire-smoke.sh target/debug/blotter frames
-
-      # macOS runners have no GPU; this runs on Apple's software renderer.
-      - name: Smoke test (macOS, GL 4.1 core, Apple Software Renderer)
-        if: runner.os == 'macOS'
-        run: |
-          mkdir -p frames
-          target/debug/blotter --smoke-frames 5 --dump-frame frames/core.png
-          target/debug/blotter --smoke-frames 5 --project ci/mesh-test.blotter --dump-frame frames/mesh.png
-          target/debug/blotter --smoke-frames 5 --project ci/masks-test.blotter --dump-frame frames/masks.png
-          target/debug/blotter --smoke-frames 5 --project ci/input-test.blotter --dump-frame frames/input.png
-          target/debug/blotter --smoke-frames 5 --project ci/layers-test.blotter --dump-frame frames/layers.png
-          target/debug/blotter --smoke-frames 5 --project ci/images-test.blotter --dump-frame frames/images.png
-          target/debug/blotter --smoke-frames 5 --project ci/video-test.blotter --dump-frame frames/video.png
-          target/debug/blotter --smoke-frames 5 --project ci/playback-test.blotter --dump-frame frames/playback.png
-          target/debug/blotter --smoke-frames 5 --project ci/lost-test.blotter --dump-frame frames/lost.png
-          target/debug/blotter --smoke-frames 5 --project ci/scenes-test.blotter --scene Red --dump-frame frames/scenes.png
 
       # The .deb is built from a release binary, installed with its
       # dependencies, and the installed copy smoke-tested.
@@ -201,6 +180,127 @@ jobs:
             gh release create "$GITHUB_REF_NAME" --draft --prerelease --title "Blotter $GITHUB_REF_NAME" --notes "Test build." ||
             gh release view "$GITHUB_REF_NAME" > /dev/null
           gh release upload "$GITHUB_REF_NAME" dist/*.apk --clobber
+
+  # macOS: one universal Blotter.app (Apple Silicon and Intel), with the
+  # official GStreamer framework's libraries and plugins bundled, smoke-tested
+  # from the bundle with the installed framework moved away, in a .dmg
+  # attached to the draft release for v* tags. Not signed with a Developer
+  # ID yet, so macOS asks before opening it the first time.
+  macos:
+    name: macOS universal
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    env:
+      GSTREAMER_VERSION: 1.28.9
+      GSTREAMER_ROOT: /Library/Frameworks/GStreamer.framework/Versions/1.0
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Cache the GStreamer installers
+        uses: actions/cache@v4
+        with:
+          path: gstreamer-installer
+          key: gstreamer-macos-universal-${{ env.GSTREAMER_VERSION }}
+      - name: Install GStreamer
+        run: |
+          base="https://gstreamer.freedesktop.org/data/pkg/osx/$GSTREAMER_VERSION"
+          mkdir -p gstreamer-installer
+          for pkg in "gstreamer-1.0-$GSTREAMER_VERSION-universal.pkg" "gstreamer-1.0-devel-$GSTREAMER_VERSION-universal.pkg"; do
+            f="gstreamer-installer/$pkg"
+            if [ ! -f "$f" ]; then
+              curl -sSfL -o "$f" "$base/$pkg"
+              curl -sSfL -o "$f.sha256sum" "$base/$pkg.sha256sum"
+            fi
+            want=$(cut -d' ' -f1 "$f.sha256sum")
+            have=$(shasum -a 256 "$f" | cut -d' ' -f1)
+            [ "$want" = "$have" ] || { echo "checksum mismatch for $pkg: $have, expected $want"; exit 1; }
+            sudo installer -pkg "$f" -target /
+          done
+          test -f "$GSTREAMER_ROOT/lib/pkgconfig/gstreamer-1.0.pc"
+          brew install pkgconf librsvg
+          {
+            echo "PKG_CONFIG_PATH=$GSTREAMER_ROOT/lib/pkgconfig"
+            # The framework is universal, so the Intel build links to it too.
+            echo "PKG_CONFIG_ALLOW_CROSS=1"
+            # Room to rewrite library paths when bundling, and the framework
+            # on the rpath for the tests.
+            echo "RUSTFLAGS=-C link-arg=-Wl,-headerpad_max_install_names -C link-arg=-Wl,-rpath,$GSTREAMER_ROOT"
+          } >> "$GITHUB_ENV"
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --locked
+      - name: Build (Apple Silicon and Intel, then one universal binary)
+        run: |
+          cargo build --release --locked -p blotter --target aarch64-apple-darwin
+          cargo build --release --locked -p blotter --target x86_64-apple-darwin
+          mkdir -p dist
+          lipo -create -output dist/blotter \
+            target/aarch64-apple-darwin/release/blotter target/x86_64-apple-darwin/release/blotter
+          lipo -info dist/blotter
+
+      - name: Package
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then label="${GITHUB_REF_NAME#v}"; else label="${GITHUB_SHA::7}"; fi
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "blotter") | .version')
+          name="blotter-$label-macos-universal"
+          echo "PACKAGE=$name" >> "$GITHUB_ENV"
+          python3 packaging/macos/package.py dist/blotter "$GSTREAMER_ROOT" "$version" dist/app
+          mkdir dist/dmg
+          cp -R dist/app/Blotter.app dist/dmg/
+          ln -s /Applications dist/dmg/Applications
+          hdiutil create -volname Blotter -srcfolder dist/dmg -ov -format UDZO "dist/$name.dmg"
+          ls -l "dist/$name.dmg"
+
+      # The runners have no GPU: this runs on Apple's software renderer. The
+      # installed framework is moved away, so only the bundled copy can load.
+      - name: Smoke test (the app, Apple Silicon and Intel)
+        run: |
+          sudo mv /Library/Frameworks/GStreamer.framework /Library/Frameworks/GStreamer.framework.off
+          app=dist/app/Blotter.app/Contents/MacOS/blotter
+          mkdir -p frames
+          for test in "" mesh masks input layers images video video-mp4 playback lost scenes; do
+            args=()
+            [ -n "$test" ] && args=(--project "ci/$test-test.blotter")
+            [ "$test" = scenes ] && args+=(--scene Red)
+            "$app" --smoke-frames 5 "${args[@]}" --dump-frame "frames/${test:-core}.png"
+          done
+          if arch -x86_64 /usr/bin/true 2> /dev/null; then
+            arch -x86_64 "$app" --smoke-frames 5 --project ci/video-mp4-test.blotter --dump-frame frames/intel-video-mp4.png
+          else
+            echo "::warning::No Rosetta on this runner: the Intel half was not smoke-tested"
+          fi
+
+      - name: Upload rendered frames
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frames-macos
+          path: frames/
+          if-no-files-found: ignore
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PACKAGE }}
+          path: dist/${{ env.PACKAGE }}.dmg
+
+      - name: Attach to draft release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --draft --prerelease --title "Blotter $GITHUB_REF_NAME" --notes "Test build." ||
+            gh release view "$GITHUB_REF_NAME" > /dev/null
+          gh release upload "$GITHUB_REF_NAME" "dist/$PACKAGE.dmg" --clobber
 
   # Windows builds a release package with GStreamer bundled, smoke-tests the
   # package itself, and attaches it to a draft GitHub release for v* tags.

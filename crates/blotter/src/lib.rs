@@ -193,18 +193,23 @@ fn app_window(title: &str) -> winit::window::WindowAttributes {
     attributes
 }
 
-/// Points GStreamer at the plugins shipped next to the executable, if
-/// there are any (the Windows package bundles them), so no installed
-/// GStreamer is needed and none is mixed in. Returns the plugin folder.
+/// Points GStreamer at the plugins shipped with the executable, if there
+/// are any (the Windows package and the macOS app bundle them), so no
+/// installed GStreamer is needed and none is mixed in. Returns the plugin
+/// folder.
 ///
 /// Must run before any other thread starts, since it changes the
 /// environment.
 fn use_bundled_gstreamer() -> Option<PathBuf> {
     let dir = std::env::current_exe().ok()?.parent()?.to_owned();
-    let plugins = dir.join("gstreamer-1.0");
-    if !plugins.is_dir() {
-        return None;
-    }
+    // Next to the executable (Windows), or in the app's Frameworks folder
+    // (macOS: Blotter.app/Contents/MacOS/blotter).
+    let plugins = [
+        dir.join("gstreamer-1.0"),
+        dir.join("../Frameworks/gstreamer-1.0"),
+    ]
+    .into_iter()
+    .find(|p| p.is_dir())?;
     let scanner = dir.join(format!(
         "gst-plugin-scanner{}",
         std::env::consts::EXE_SUFFIX

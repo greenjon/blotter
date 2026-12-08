@@ -21,6 +21,12 @@ Test builds are attached to the
   which pulls in GStreamer and the other libraries it needs.
 - **Windows**: the zip. Unpack it anywhere and run `blotter.exe`;
   GStreamer is included.
+- **macOS** (Apple Silicon and Intel, macOS 11 or later): the `.dmg`.
+  Drag Blotter to Applications; GStreamer is included. The app isn't
+  signed by Apple yet, so the first time, macOS refuses to open it: go to
+  System Settings → Privacy & Security, and choose "Open Anyway" next to
+  the message about Blotter. (Or run
+  `xattr -dr com.apple.quarantine /Applications/Blotter.app` once.)
 - **Android** (experimental): the `.apk`. See "Android" below for what
   works so far.
 - Anything else: build it from source, below.
